@@ -24,11 +24,212 @@ pub struct ClimateOutput {
     pub albedo: f32,
     pub greenhouse_warming_c: f32,
     pub atmosphere: Vec<GasComponent>,
+    pub star: StarInfo,
+    pub is_habitable_effective: bool,
     pub esi: f32,
+}
+
+fn spectral_class_from_temp(temp_k: f32) -> &'static str {
+    if temp_k >= 7500.0 {
+        "A"
+    } else if temp_k >= 6000.0 {
+        "F"
+    } else if temp_k >= 5200.0 {
+        "G"
+    } else if temp_k >= 3700.0 {
+        "K"
+    } else {
+        "M"
+    }
+}
+
+fn blackbody_color_hex(temp_k: f32) -> String {
+    // Approximate perceived blackbody RGB hex for starlight tinting
+    let (r, g, b) = if temp_k < 3600.0 {
+        (255, 168, 114)
+    } else if temp_k < 4600.0 {
+        let t = (temp_k - 3600.0) / 1000.0;
+        (255, (168.0 + t * 52.0) as u8, (114.0 + t * 72.0) as u8)
+    } else if temp_k < 5800.0 {
+        let t = (temp_k - 4600.0) / 1200.0;
+        (255, (220.0 + t * 25.0) as u8, (186.0 + t * 42.0) as u8)
+    } else if temp_k < 7200.0 {
+        let t = (temp_k - 5800.0) / 1400.0;
+        ((255.0 - t * 14.0) as u8, (245.0 - t * 4.0) as u8, (228.0 + t * 27.0) as u8)
+    } else {
+        (206, 224, 255)
+    };
+    format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
+
+fn compute_star_info(
+    custom: Option<&CustomStarConfig>,
+    planet_class: PlanetClass,
+    orbital_au: f32,
+    rng: &mut Rng,
+) -> StarInfo {
+    let (name, mass_solar, radius_solar, temp_k, spec_override) = if let Some(cs) = custom {
+        let n = if cs.name.trim().is_empty() {
+            "Estrela Personalizada".to_string()
+        } else {
+            cs.name.trim().to_string()
+        };
+        (
+            n,
+            cs.mass_solar.clamp(0.08, 3.0),
+            cs.radius_solar.clamp(0.10, 3.5),
+            cs.temp_k.clamp(2500.0, 12000.0),
+            None,
+        )
+    } else if planet_class == PlanetClass::Earth {
+        ("Sol".to_string(), 1.0, 1.0, 5778.0, Some("G2V"))
+    } else {
+        match planet_class {
+            PlanetClass::Terraformed | PlanetClass::Oceanic | PlanetClass::Supercontinent => (
+                "Estrela Tipo Sol".to_string(),
+                rng.range_f32(0.88, 1.14),
+                rng.range_f32(0.90, 1.15),
+                rng.range_f32(5400.0, 6100.0),
+                None,
+            ),
+            PlanetClass::ColdHabitable | PlanetClass::MarsTerraformed | PlanetClass::Frozen => (
+                "Estrela Anã K/G".to_string(),
+                rng.range_f32(0.68, 1.02),
+                rng.range_f32(0.72, 1.02),
+                rng.range_f32(4300.0, 5600.0),
+                None,
+            ),
+            _ => (
+                "Estrela Hospedeira".to_string(),
+                rng.range_f32(0.75, 1.32),
+                rng.range_f32(0.78, 1.30),
+                rng.range_f32(4600.0, 6800.0),
+                None,
+            ),
+        }
+    };
+
+    let luminosity_solar = if planet_class == PlanetClass::Earth && custom.is_none() {
+        1.0
+    } else {
+        radius_solar.powi(2) * (temp_k / 5778.0).powi(4)
+    };
+    let spectral_class = if let Some(ov) = spec_override {
+        ov.to_string()
+    } else {
+        format!("{}V", spectral_class_from_temp(temp_k))
+    };
+    let hz_inner_au = (luminosity_solar / 1.10).max(0.01).sqrt();
+    let hz_outer_au = (luminosity_solar / 0.53).max(0.02).sqrt();
+    let in_habitable_zone = orbital_au >= hz_inner_au && orbital_au <= hz_outer_au;
+    let color_hex = if planet_class == PlanetClass::Earth && custom.is_none() {
+        "#fff5e4".to_string()
+    } else {
+        blackbody_color_hex(temp_k)
+    };
+
+    StarInfo {
+        name,
+        spectral_class,
+        mass_solar,
+        radius_solar,
+        temp_k,
+        luminosity_solar,
+        color_hex,
+        hz_inner_au,
+        hz_outer_au,
+        in_habitable_zone,
+    }
+}
+
+fn build_custom_atmosphere(cfg: &CustomAtmosphereConfig) -> (Vec<GasComponent>, f32, f32) {
+    let pressure = cfg.surface_pressure_atm.clamp(0.0, 120.0);
+    if pressure < 0.0005 {
+        return (
+            vec![GasComponent {
+                symbol: "—".into(),
+                name: "Vácuo (Traços)".into(),
+                percentage: 100.0,
+                color: "#64748b".into(),
+            }],
+            pressure,
+            0.0,
+        );
+    }
+
+    let raw = [
+        ("N₂", "Nitrogênio", cfg.n2_pct.max(0.0), "#38bdf8"),
+        ("O₂", "Oxigênio", cfg.o2_pct.max(0.0), "#34d399"),
+        ("Ar", "Argônio", cfg.ar_pct.max(0.0), "#818cf8"),
+        ("CO₂", "Dióxido de Carbono", cfg.co2_pct.max(0.0), "#f59e0b"),
+        ("CH₄", "Metano", cfg.ch4_pct.max(0.0), "#22d3ee"),
+        ("SO₂", "Dióxido de Enxofre", cfg.so2_pct.max(0.0), "#fb7185"),
+    ];
+    let total: f32 = raw.iter().map(|r| r.2).sum();
+    if total <= 1e-4 {
+        return (
+            vec![GasComponent {
+                symbol: "N₂".into(),
+                name: "Nitrogênio".into(),
+                percentage: 100.0,
+                color: "#38bdf8".into(),
+            }],
+            pressure,
+            compute_greenhouse_c(pressure, 0.0, 0.0, 0.0),
+        );
+    }
+
+    let mut gases = Vec::new();
+    let mut f_co2 = 0.0f32;
+    let mut f_ch4 = 0.0f32;
+    let mut f_so2 = 0.0f32;
+    for (sym, name, val, color) in raw {
+        if val <= 0.0001 {
+            continue;
+        }
+        let pct = (val / total) * 100.0;
+        let frac = pct / 100.0;
+        if sym == "CO₂" {
+            f_co2 = frac;
+        } else if sym == "CH₄" {
+            f_ch4 = frac;
+        } else if sym == "SO₂" {
+            f_so2 = frac;
+        }
+        gases.push(GasComponent {
+            symbol: sym.into(),
+            name: name.into(),
+            percentage: pct,
+            color: color.into(),
+        });
+    }
+    let greenhouse = compute_greenhouse_c(pressure, f_co2, f_ch4, f_so2);
+    (gases, pressure, greenhouse)
+}
+
+fn compute_greenhouse_c(pressure_atm: f32, f_co2: f32, f_ch4: f32, f_so2: f32) -> f32 {
+    if pressure_atm < 0.005 {
+        return 0.0;
+    }
+    let base = 32.0 * pressure_atm.powf(0.36);
+    let co2 = 11.5 * (1.0 + 220.0 * pressure_atm * f_co2).ln();
+    let ch4 = 18.0 * (1.0 + 450.0 * pressure_atm * f_ch4).ln();
+    let so2 = 14.0 * (1.0 + 120.0 * pressure_atm * f_so2).ln();
+    (base + co2 + ch4 + so2).clamp(0.0, 520.0)
 }
 
 fn build_atmosphere(planet_class: PlanetClass, rng: &mut Rng) -> (Vec<GasComponent>, f32, f32) {
     let (mut gases, pressure, greenhouse) = match planet_class {
+        PlanetClass::Earth => {
+            let gases = vec![
+                GasComponent { symbol: "N₂".into(), name: "Nitrogênio".into(), percentage: 78.08, color: "#38bdf8".into() },
+                GasComponent { symbol: "O₂".into(), name: "Oxigênio".into(), percentage: 20.95, color: "#34d399".into() },
+                GasComponent { symbol: "Ar".into(), name: "Argônio".into(), percentage: 0.93, color: "#818cf8".into() },
+                GasComponent { symbol: "CO₂".into(), name: "Dióxido de Carbono".into(), percentage: 0.04, color: "#f59e0b".into() },
+            ];
+            let gh = compute_greenhouse_c(1.0, 0.0004, 0.0, 0.0);
+            (gases, 1.0, gh)
+        }
         PlanetClass::Terraformed | PlanetClass::Oceanic | PlanetClass::Supercontinent => {
             let n2 = rng.range_f32(72.0, 80.0);
             let o2 = rng.range_f32(18.5, 24.0);
@@ -491,12 +692,16 @@ pub fn simulate_climate(
     volcanism: &[f32],
     temp_offset_c: f32,
     moisture_mult: f32,
+    custom_physics: Option<&CustomPhysicsConfig>,
+    custom_atmosphere: Option<&CustomAtmosphereConfig>,
+    custom_star: Option<&CustomStarConfig>,
 ) -> ClimateOutput {
     let mut rng = Rng::from_seed(seed ^ 0x611a_7e00_c11f_0002);
 
     // Physical planetary parameters (Universe Sandbox style)
-    let (radius_earth, density_g_cm3, orbital_distance_au, axial_tilt_deg, albedo) =
+    let (base_radius_e, base_density, base_orbit_au, base_tilt, base_albedo) =
         match planet_class {
+            PlanetClass::Earth => (1.0, 5.514, 1.0, 23.44, 0.30),
             PlanetClass::Terraformed => (
                 rng.range_f32(0.86, 1.24),
                 rng.range_f32(4.9, 6.0),
@@ -569,40 +774,87 @@ pub fn simulate_climate(
             ),
         };
 
+    let (radius_earth, density_g_cm3, orbital_distance_au, axial_tilt_deg, albedo, rotation_period_hours) =
+        if let Some(cp) = custom_physics {
+            (
+                cp.radius_earth.clamp(0.25, 2.8),
+                cp.density_g_cm3.clamp(2.0, 9.5),
+                cp.orbital_distance_au.clamp(0.15, 6.0),
+                cp.axial_tilt_deg.clamp(0.0, 65.0),
+                cp.albedo.clamp(0.05, 0.85),
+                cp.rotation_period_hours.clamp(4.0, 240.0),
+            )
+        } else if planet_class == PlanetClass::Earth {
+            (base_radius_e, base_density, base_orbit_au, base_tilt, base_albedo, 23.934)
+        } else {
+            (
+                base_radius_e,
+                base_density,
+                base_orbit_au,
+                base_tilt,
+                base_albedo,
+                rng.range_f32(14.5, 42.0),
+            )
+        };
+
+    let star = compute_star_info(custom_star, planet_class, orbital_distance_au, &mut rng);
+
     let density_earth = density_g_cm3 / 5.514;
     let mass_earth = density_earth * radius_earth.powi(3);
     let radius_km = radius_earth * 6371.0;
     let gravity_g = mass_earth / radius_earth.powi(2);
     let gravity_m_s2 = gravity_g * 9.80665;
     let escape_velocity_km_s = 11.186 * (mass_earth / radius_earth).sqrt();
-    let orbital_period_days = 365.256 * orbital_distance_au.powf(1.5);
-    let rotation_period_hours = rng.range_f32(14.5, 42.0);
+    // Kepler's 3rd Law: P = sqrt(a^3 / M_star) in years
+    let orbital_period_days = 365.256 * (orbital_distance_au.powi(3) / star.mass_solar.max(0.05)).sqrt();
 
     let (atmosphere, surface_pressure_atm, greenhouse_warming_c) =
-        build_atmosphere(planet_class, &mut rng);
+        if let Some(ca) = custom_atmosphere {
+            build_custom_atmosphere(ca)
+        } else {
+            build_atmosphere(planet_class, &mut rng)
+        };
 
-    // Stefan-Boltzmann equilibrium temperature (solar-like star, calibrated for habitable realism)
-    let eq_temp_c = match planet_class {
-        PlanetClass::Terraformed => rng.range_f32(12.5, 17.5),
-        PlanetClass::Oceanic => rng.range_f32(14.0, 19.5),
-        PlanetClass::Supercontinent => rng.range_f32(12.0, 18.0),
-        PlanetClass::ColdHabitable => rng.range_f32(-1.5, 5.5),
-        PlanetClass::MarsTerraformed => rng.range_f32(6.5, 13.5),
-        PlanetClass::Arid => rng.range_f32(22.0, 34.0),
-        PlanetClass::Volcanic => rng.range_f32(190.0, 360.0),
-        PlanetClass::Frozen => rng.range_f32(-82.0, -34.0),
-        PlanetClass::Barren => rng.range_f32(-48.0, 28.0),
-        PlanetClass::Toxic => rng.range_f32(240.0, 420.0),
-    } + temp_offset_c;
+    let uses_physical_energy_balance = planet_class == PlanetClass::Earth
+        || custom_physics.is_some()
+        || custom_atmosphere.is_some()
+        || custom_star.is_some();
+
+    let eq_temp_c = if uses_physical_energy_balance {
+        let t_eq_k = 255.0
+            * (star.luminosity_solar / orbital_distance_au.max(0.05).powi(2)).powf(0.25)
+            * ((1.0 - albedo).max(0.05) / 0.70).powf(0.25);
+        (t_eq_k - 273.15) + greenhouse_warming_c + temp_offset_c
+    } else {
+        let base_eq = match planet_class {
+            PlanetClass::Earth | PlanetClass::Terraformed => rng.range_f32(12.5, 17.5),
+            PlanetClass::Oceanic => rng.range_f32(14.0, 19.5),
+            PlanetClass::Supercontinent => rng.range_f32(12.0, 18.0),
+            PlanetClass::ColdHabitable => rng.range_f32(-1.5, 5.5),
+            PlanetClass::MarsTerraformed => rng.range_f32(6.5, 13.5),
+            PlanetClass::Arid => rng.range_f32(22.0, 34.0),
+            PlanetClass::Volcanic => rng.range_f32(190.0, 360.0),
+            PlanetClass::Frozen => rng.range_f32(-82.0, -34.0),
+            PlanetClass::Barren => rng.range_f32(-48.0, 28.0),
+            PlanetClass::Toxic => rng.range_f32(240.0, 420.0),
+        };
+        base_eq + temp_offset_c
+    };
+
+    let has_effective_atmos = surface_pressure_atm >= 0.005 && planet_class.has_atmosphere();
 
     // Equator-to-pole contrast moderated by thick atmosphere and axial tilt
-    let lat_span = match planet_class {
-        PlanetClass::Toxic => 16.0,
-        PlanetClass::Volcanic => 42.0,
-        PlanetClass::Barren => 115.0,
-        PlanetClass::Frozen => 44.0,
-        PlanetClass::Oceanic => 42.0,
-        _ => (52.0 - (axial_tilt_deg - 23.0) * 0.35).clamp(36.0, 60.0),
+    let lat_span = if !has_effective_atmos {
+        110.0
+    } else {
+        match planet_class {
+            PlanetClass::Toxic => 16.0,
+            PlanetClass::Volcanic => 42.0,
+            PlanetClass::Barren => 115.0,
+            PlanetClass::Frozen => 44.0,
+            PlanetClass::Oceanic => 42.0,
+            _ => (52.0 - (axial_tilt_deg - 23.0) * 0.35).clamp(32.0, 62.0),
+        }
     };
 
     let temp_noise_seed = seed ^ 0x3344_5566_7788_1122;
@@ -615,9 +867,10 @@ pub fn simulate_climate(
             let v = (y as f32 + 0.5) / (height as f32);
             let lat = 90.0 - v * 180.0;
             let lat_rad = lat.to_radians();
-            // cos^1.2 curve yields warm tropics, temperate mid-lats, icy poles
+            // cos^1.22 curve yields warm tropics, temperate mid-lats, icy poles.
+            // Spherical area-weighted mean of cos^1.22(lat) is ~0.735.
             let insolation = lat_rad.cos().max(0.0).powf(1.22);
-            let base_lat_temp = eq_temp_c + (insolation - 0.58) * lat_span;
+            let base_lat_temp = eq_temp_c + (insolation - 0.735) * lat_span;
 
             let mut row = Vec::with_capacity(width as usize);
             let row_offset = (y as usize) * (width as usize);
@@ -630,7 +883,7 @@ pub fn simulate_climate(
                 let volc = volcanism[idx];
 
                 // Altitude lapse rate (~6.5 °C per km on terrestrial worlds, weaker on airless)
-                let lapse = if planet_class.has_atmosphere() { 6.5 } else { 1.5 };
+                let lapse = if has_effective_atmos { 6.5 } else { 1.5 };
                 let alt_cool = (elev.max(0.0) / 1000.0) * lapse;
 
                 // Ocean current / continental weather anomaly
@@ -697,7 +950,7 @@ pub fn simulate_climate(
                 );
                 b_row.push(b);
 
-                let cloud = if !planet_class.has_atmosphere() {
+                let cloud = if !has_effective_atmos {
                     0.0
                 } else {
                     let u = (x as f32 + 0.5) / (width as f32);
@@ -736,6 +989,13 @@ pub fn simulate_climate(
         escape_velocity_km_s / 11.186,
         (mean_temp_c + 273.15).max(1.0),
     );
+    let is_habitable_effective = if uses_physical_energy_balance && planet_class != PlanetClass::Earth {
+        planet_class.is_habitable()
+            && (-15.0..=55.0).contains(&mean_temp_c)
+            && surface_pressure_atm >= 0.15
+    } else {
+        planet_class.is_habitable()
+    };
 
     ClimateOutput {
         temperature_c,
@@ -758,6 +1018,8 @@ pub fn simulate_climate(
         albedo,
         greenhouse_warming_c,
         atmosphere,
+        star,
+        is_habitable_effective,
         esi,
     }
 }

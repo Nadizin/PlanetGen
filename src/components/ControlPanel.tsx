@@ -1,7 +1,27 @@
 import React, { useState } from 'react';
-import { Sliders, Images, Dices, RefreshCw, Layers } from 'lucide-react';
 import {
+  Sliders,
+  Images,
+  Dices,
+  RefreshCw,
+  Layers,
+  ChevronDown,
+  ChevronRight,
+  Globe2,
+  Sun,
+  Wind,
+  Orbit,
+} from 'lucide-react';
+import {
+  EARTH_ATMOSPHERE,
+  EARTH_PHYSICS,
   PLANET_CLASS_OPTIONS,
+  STAR_PRESETS,
+  SUN_STAR,
+  makeEarthPresetConfig,
+  type CustomAtmosphereConfig,
+  type CustomPhysicsConfig,
+  type CustomStarConfig,
   type GenerationConfig,
   type HistorySummary,
   type PlanetClass,
@@ -42,6 +62,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   onSelectHistory,
 }) => {
   const [tab, setTab] = useState<'config' | 'gallery'>('config');
+  const [openStar, setOpenStar] = useState(false);
+  const [openPhysics, setOpenPhysics] = useState(false);
+  const [openAtmos, setOpenAtmos] = useState(false);
 
   const update = <K extends keyof GenerationConfig>(key: K, value: GenerationConfig[K]) => {
     onChangeConfig({ ...config, [key]: value });
@@ -52,8 +75,42 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     onChangeConfig({ ...config, seed: next });
   };
 
+  const applyEarthPreset = () => {
+    const earthCfg = makeEarthPresetConfig(config.seed, config);
+    onChangeConfig(earthCfg);
+    setOpenStar(true);
+    setOpenPhysics(true);
+    setOpenAtmos(true);
+    onGenerate(earthCfg);
+  };
+
+  const star = config.customStar ?? SUN_STAR;
+  const physics = config.customPhysics ?? EARTH_PHYSICS;
+  const atmos = config.customAtmosphere ?? EARTH_ATMOSPHERE;
+
+  const updateStar = (patch: Partial<CustomStarConfig>) => {
+    update('customStar', { ...star, ...patch });
+  };
+  const updatePhysics = (patch: Partial<CustomPhysicsConfig>) => {
+    update('customPhysics', { ...physics, ...patch });
+  };
+  const updateAtmos = (patch: Partial<CustomAtmosphereConfig>) => {
+    update('customAtmosphere', { ...atmos, ...patch });
+  };
+
+  // Live derived astronomical preview
+  const starLum = Math.pow(star.radiusSolar, 2) * Math.pow(star.tempK / 5778, 4);
+  const hzIn = Math.sqrt(Math.max(0.01, starLum / 1.1));
+  const hzOut = Math.sqrt(Math.max(0.02, starLum / 0.53));
+  const densityE = physics.densityGCm3 / 5.514;
+  const massE = densityE * Math.pow(physics.radiusEarth, 3);
+  const gravG = massE / Math.pow(physics.radiusEarth, 2);
+  const orbitDays = 365.256 * Math.sqrt(Math.pow(physics.orbitalDistanceAu, 3) / Math.max(0.05, star.massSolar));
+  const gasSum =
+    atmos.n2Pct + atmos.o2Pct + atmos.co2Pct + atmos.arPct + atmos.ch4Pct + atmos.so2Pct;
+
   return (
-    <aside className="w-72 shrink-0 bg-[#15191e] border-r border-[#2a313b] flex flex-col min-h-0">
+    <aside className="w-76 shrink-0 bg-[#15191e] border-r border-[#2a313b] flex flex-col min-h-0">
       {/* Tabs */}
       <div className="grid grid-cols-2 border-b border-[#2a313b] shrink-0">
         <button
@@ -81,7 +138,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       </div>
 
       {tab === 'config' ? (
-        <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
           {/* Tipo de Planeta */}
           <div>
             <label className="block text-xs font-medium text-[#b6c0cc] mb-1.5">
@@ -111,6 +168,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 ))}
               </optgroup>
             </select>
+
+            <button
+              onClick={applyEarthPreset}
+              disabled={generating}
+              className="mt-2 w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-[#1c2128] hover:bg-[#252c36] border border-[#4a9d74]/45 text-xs font-medium text-[#c5ebd7] transition-colors disabled:opacity-50"
+              title="Carrega parâmetros reais da Terra e do Sol e gera o mapa"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-[#4a9d74]" />
+              Preset Terra + Sol (reais)
+            </button>
           </div>
 
           {/* Seed */}
@@ -163,16 +230,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 </button>
               ))}
             </div>
-            <p className="text-[11px] text-[#6c7785] mt-1">
-              Aumenta automaticamente ao aproximar o zoom.
-            </p>
           </div>
 
-          {/* Sliders de Terraformação & Geologia */}
-          <div className="pt-3 border-t border-[#2a313b] space-y-3">
-            <div className="text-xs font-medium text-[#b6c0cc]">
-              Parâmetros de simulação
-            </div>
+          {/* Sliders principais */}
+          <div className="pt-3 border-t border-[#2a313b] space-y-2.5">
+            <div className="text-xs font-medium text-[#b6c0cc]">Terreno e clima</div>
 
             <label className="block">
               <div className="flex justify-between text-xs mb-1">
@@ -195,7 +257,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
             <label className="block">
               <div className="flex justify-between text-xs mb-1">
-                <span className="text-[#95a0ae]">Temperatura global</span>
+                <span className="text-[#95a0ae]">Ajuste de temperatura</span>
                 <span className="font-mono-data text-[#e6ebf1]">
                   {config.temperatureOffsetC >= 0 ? '+' : ''}
                   {config.temperatureOffsetC.toFixed(0)} °C
@@ -269,9 +331,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 onChange={(e) => update('enableTerritories', e.target.checked)}
                 className="rounded-sm border-[#2a313b] bg-[#0f1215] accent-[#4f8cc9]"
               />
-              <span className="text-xs text-[#e6ebf1]">
-                Gerar territórios e nomes
-              </span>
+              <span className="text-xs text-[#e6ebf1]">Gerar territórios e nomes</span>
             </label>
 
             <label className={`block ${config.enableTerritories ? '' : 'opacity-45'}`}>
@@ -291,7 +351,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               />
             </label>
 
-            <label className={`flex items-center gap-2 pt-1 cursor-pointer ${config.enableTerritories ? '' : 'opacity-45'}`}>
+            <label
+              className={`flex items-center gap-2 cursor-pointer ${
+                config.enableTerritories ? '' : 'opacity-45'
+              }`}
+            >
               <input
                 type="checkbox"
                 disabled={!config.enableTerritories}
@@ -305,6 +369,376 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </label>
           </div>
 
+          {/* Accordion: Estrela Hospedeira */}
+          <div className="border-t border-[#2a313b] pt-2">
+            <button
+              onClick={() => setOpenStar((v) => !v)}
+              className="w-full flex items-center justify-between py-1 text-xs font-medium text-[#b6c0cc] hover:text-[#e6ebf1]"
+            >
+              <span className="flex items-center gap-1.5">
+                <Sun className="w-3.5 h-3.5 text-[#c78d46]" />
+                Estrela hospedeira
+                {config.customStar && (
+                  <span className="text-[10px] px-1 rounded-sm bg-[#4f8cc9]/20 text-[#9bc4ec]">
+                    Ativo
+                  </span>
+                )}
+              </span>
+              {openStar ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {openStar && (
+              <div className="mt-2 space-y-2.5 pl-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.customStar)}
+                    onChange={(e) =>
+                      update('customStar', e.target.checked ? { ...SUN_STAR } : null)
+                    }
+                    className="rounded-sm border-[#2a313b] bg-[#0f1215] accent-[#4f8cc9]"
+                  />
+                  <span className="text-xs text-[#95a0ae]">Personalizar estrela</span>
+                </label>
+
+                <div className={`space-y-2.5 ${config.customStar ? '' : 'opacity-45 pointer-events-none'}`}>
+                  <div className="grid grid-cols-5 gap-1">
+                    {STAR_PRESETS.map((sp) => (
+                      <button
+                        key={sp.id}
+                        onClick={() => update('customStar', { ...sp.config })}
+                        className="py-1 rounded-sm text-[10px] bg-[#0f1215] hover:bg-[#1c2128] border border-[#2a313b] text-[#e6ebf1]"
+                        title={sp.config.name}
+                      >
+                        {sp.id}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="block">
+                    <span className="block text-[11px] text-[#95a0ae] mb-1">Nome</span>
+                    <input
+                      type="text"
+                      value={star.name}
+                      onChange={(e) => updateStar({ name: e.target.value })}
+                      className="w-full bg-[#0f1215] border border-[#2a313b] rounded px-2 py-1 text-xs text-[#e6ebf1]"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Massa</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {star.massSolar.toFixed(2)} M☉
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={2.5}
+                      step={0.05}
+                      value={star.massSolar}
+                      onChange={(e) => updateStar({ massSolar: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Raio</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {star.radiusSolar.toFixed(2)} R☉
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={3.0}
+                      step={0.05}
+                      value={star.radiusSolar}
+                      onChange={(e) => updateStar({ radiusSolar: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Temperatura</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {Math.round(star.tempK)} K
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2600}
+                      max={10000}
+                      step={50}
+                      value={star.tempK}
+                      onChange={(e) => updateStar({ tempK: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <div className="bg-[#0f1215] border border-[#2a313b] rounded-sm p-2 text-[10px] font-mono-data text-[#95a0ae] space-y-0.5">
+                    <div>Luminosidade: {starLum.toFixed(2)} L☉</div>
+                    <div>
+                      Zona habitável: {hzIn.toFixed(2)} a {hzOut.toFixed(2)} UA
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Accordion: Física & Órbita */}
+          <div className="border-t border-[#2a313b] pt-2">
+            <button
+              onClick={() => setOpenPhysics((v) => !v)}
+              className="w-full flex items-center justify-between py-1 text-xs font-medium text-[#b6c0cc] hover:text-[#e6ebf1]"
+            >
+              <span className="flex items-center gap-1.5">
+                <Orbit className="w-3.5 h-3.5 text-[#4f8cc9]" />
+                Física e órbita
+                {config.customPhysics && (
+                  <span className="text-[10px] px-1 rounded-sm bg-[#4f8cc9]/20 text-[#9bc4ec]">
+                    Ativo
+                  </span>
+                )}
+              </span>
+              {openPhysics ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {openPhysics && (
+              <div className="mt-2 space-y-2.5 pl-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.customPhysics)}
+                    onChange={(e) =>
+                      update('customPhysics', e.target.checked ? { ...EARTH_PHYSICS } : null)
+                    }
+                    className="rounded-sm border-[#2a313b] bg-[#0f1215] accent-[#4f8cc9]"
+                  />
+                  <span className="text-xs text-[#95a0ae]">Personalizar física e órbita</span>
+                </label>
+
+                <div className={`space-y-2.5 ${config.customPhysics ? '' : 'opacity-45 pointer-events-none'}`}>
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Raio</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {physics.radiusEarth.toFixed(2)} R⊕
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.4}
+                      step={0.02}
+                      value={physics.radiusEarth}
+                      onChange={(e) => updatePhysics({ radiusEarth: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Densidade</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {physics.densityGCm3.toFixed(2)} g/cm³
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2.5}
+                      max={8.5}
+                      step={0.05}
+                      value={physics.densityGCm3}
+                      onChange={(e) => updatePhysics({ densityGCm3: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Distância orbital</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {physics.orbitalDistanceAu.toFixed(2)} UA
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={5.0}
+                      step={0.02}
+                      value={physics.orbitalDistanceAu}
+                      onChange={(e) => updatePhysics({ orbitalDistanceAu: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Duração do dia</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {physics.rotationPeriodHours.toFixed(1)} h
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={6}
+                      max={168}
+                      step={0.5}
+                      value={physics.rotationPeriodHours}
+                      onChange={(e) =>
+                        updatePhysics({ rotationPeriodHours: Number(e.target.value) })
+                      }
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Inclinação axial</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {physics.axialTiltDeg.toFixed(1)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={60}
+                      step={0.5}
+                      value={physics.axialTiltDeg}
+                      onChange={(e) => updatePhysics({ axialTiltDeg: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Albedo</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {physics.albedo.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.06}
+                      max={0.82}
+                      step={0.01}
+                      value={physics.albedo}
+                      onChange={(e) => updatePhysics({ albedo: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  <div className="bg-[#0f1215] border border-[#2a313b] rounded-sm p-2 text-[10px] font-mono-data text-[#95a0ae] space-y-0.5">
+                    <div>Massa: {massE.toFixed(2)} M⊕ | Gravidade: {gravG.toFixed(2)} g</div>
+                    <div>Período orbital: {Math.round(orbitDays)} dias</div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Accordion: Atmosfera */}
+          <div className="border-t border-[#2a313b] pt-2">
+            <button
+              onClick={() => setOpenAtmos((v) => !v)}
+              className="w-full flex items-center justify-between py-1 text-xs font-medium text-[#b6c0cc] hover:text-[#e6ebf1]"
+            >
+              <span className="flex items-center gap-1.5">
+                <Wind className="w-3.5 h-3.5 text-[#4a9d74]" />
+                Atmosfera
+                {config.customAtmosphere && (
+                  <span className="text-[10px] px-1 rounded-sm bg-[#4f8cc9]/20 text-[#9bc4ec]">
+                    Ativo
+                  </span>
+                )}
+              </span>
+              {openAtmos ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {openAtmos && (
+              <div className="mt-2 space-y-2.5 pl-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.customAtmosphere)}
+                    onChange={(e) =>
+                      update('customAtmosphere', e.target.checked ? { ...EARTH_ATMOSPHERE } : null)
+                    }
+                    className="rounded-sm border-[#2a313b] bg-[#0f1215] accent-[#4f8cc9]"
+                  />
+                  <span className="text-xs text-[#95a0ae]">Personalizar atmosfera</span>
+                </label>
+
+                <div className={`space-y-2 ${config.customAtmosphere ? '' : 'opacity-45 pointer-events-none'}`}>
+                  <label className="block">
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#95a0ae]">Pressão na superfície</span>
+                      <span className="font-mono-data text-[#e6ebf1]">
+                        {atmos.surfacePressureAtm.toFixed(2)} atm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={20}
+                      step={0.05}
+                      value={atmos.surfacePressureAtm}
+                      onChange={(e) => updateAtmos({ surfacePressureAtm: Number(e.target.value) })}
+                      className="planet-slider"
+                    />
+                  </label>
+
+                  {(
+                    [
+                      ['n2Pct', 'N₂ (Nitrogênio)', 100, 0.5],
+                      ['o2Pct', 'O₂ (Oxigênio)', 100, 0.5],
+                      ['co2Pct', 'CO₂ (Carbono)', 100, 0.04],
+                      ['arPct', 'Ar (Argônio)', 20, 0.1],
+                      ['ch4Pct', 'CH₄ (Metano)', 20, 0.1],
+                      ['so2Pct', 'SO₂ (Enxofre)', 30, 0.2],
+                    ] as const
+                  ).map(([key, label, max, step]) => (
+                    <label key={key} className="block">
+                      <div className="flex justify-between text-[11px] mb-0.5">
+                        <span className="text-[#95a0ae]">{label}</span>
+                        <span className="font-mono-data text-[#e6ebf1]">
+                          {atmos[key].toFixed(2)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={max}
+                        step={step}
+                        value={atmos[key]}
+                        onChange={(e) => updateAtmos({ [key]: Number(e.target.value) })}
+                        className="planet-slider"
+                      />
+                    </label>
+                  ))}
+
+                  <div className="text-[10px] font-mono-data text-[#95a0ae]">
+                    Soma bruta: {gasSum.toFixed(2)}% (normalizada para 100%)
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Action Buttons */}
           <div className="pt-2 space-y-2">
             <button
@@ -312,7 +746,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               disabled={generating}
               className="w-full flex items-center justify-center gap-2 py-2 rounded bg-[#4f8cc9] hover:bg-[#629dd6] text-[#0b1118] font-semibold text-xs transition-colors disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${generating ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${generating ? 'animate-spin motion-reduce:animate-none' : ''}`}
+              />
               {generating ? 'Gerando planeta...' : 'Gerar Planeta'}
             </button>
             <button

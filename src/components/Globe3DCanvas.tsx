@@ -579,7 +579,12 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       s.fillLight.intensity = 0.72;
       s.ambientLight.intensity = 0.25;
     }
-  }, [sunAngle, sunTilt, dayNight]);
+    if (stats?.star?.colorHex) {
+      s.sunLight.color.set(stats.star.colorHex);
+    } else {
+      s.sunLight.color.set(0xfffaf2);
+    }
+  }, [sunAngle, sunTilt, dayNight, stats]);
 
   useEffect(() => {
     const s = sceneRef.current;

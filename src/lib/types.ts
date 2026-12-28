@@ -1,4 +1,5 @@
 export type PlanetClass =
+  | 'earth'
   | 'terraformed'
   | 'oceanic'
   | 'supercontinent'
@@ -34,6 +35,45 @@ export type ProjectionType =
 
 export type ViewMode = '2d' | '3d';
 
+export interface CustomPhysicsConfig {
+  radiusEarth: number;
+  densityGCm3: number;
+  orbitalDistanceAu: number;
+  rotationPeriodHours: number;
+  axialTiltDeg: number;
+  albedo: number;
+}
+
+export interface CustomAtmosphereConfig {
+  surfacePressureAtm: number;
+  n2Pct: number;
+  o2Pct: number;
+  co2Pct: number;
+  arPct: number;
+  ch4Pct: number;
+  so2Pct: number;
+}
+
+export interface CustomStarConfig {
+  name: string;
+  massSolar: number;
+  radiusSolar: number;
+  tempK: number;
+}
+
+export interface StarInfo {
+  name: string;
+  spectralClass: string;
+  massSolar: number;
+  radiusSolar: number;
+  tempK: number;
+  luminositySolar: number;
+  colorHex: string;
+  hzInnerAu: number;
+  hzOuterAu: number;
+  inHabitableZone: boolean;
+}
+
 export interface GenerationConfig {
   seed: number;
   preset: PlanetPreset;
@@ -46,6 +86,9 @@ export interface GenerationConfig {
   territoryCount: number;
   enableTerritories: boolean;
   forceTerritories: boolean;
+  customPhysics?: CustomPhysicsConfig | null;
+  customAtmosphere?: CustomAtmosphereConfig | null;
+  customStar?: CustomStarConfig | null;
 }
 
 export interface GasComponent {
@@ -132,6 +175,7 @@ export interface PlanetStats {
   biomeBreakdown: BiomeShare[];
   territories: TerritoryInfo[];
   cities: CityInfo[];
+  star: StarInfo;
 }
 
 export interface PointInspection {
@@ -179,6 +223,7 @@ export interface HistorySummary {
 }
 
 export const PLANET_CLASS_OPTIONS: { value: PlanetClass; label: string; habitable: boolean }[] = [
+  { value: 'earth', label: 'Terra (Parâmetros Reais)', habitable: true },
   { value: 'terraformed', label: 'Terraformado (Tipo Terra)', habitable: true },
   { value: 'oceanic', label: 'Oceânico / Arquipélago', habitable: true },
   { value: 'supercontinent', label: 'Supercontinente', habitable: true },
@@ -222,4 +267,77 @@ export const DEFAULT_CONFIG: GenerationConfig = {
   territoryCount: 12,
   enableTerritories: true,
   forceTerritories: false,
+  customPhysics: null,
+  customAtmosphere: null,
+  customStar: null,
 };
+
+export const EARTH_PHYSICS: CustomPhysicsConfig = {
+  radiusEarth: 1.0,
+  densityGCm3: 5.514,
+  orbitalDistanceAu: 1.0,
+  rotationPeriodHours: 23.93,
+  axialTiltDeg: 23.44,
+  albedo: 0.3,
+};
+
+export const EARTH_ATMOSPHERE: CustomAtmosphereConfig = {
+  surfacePressureAtm: 1.0,
+  n2Pct: 78.08,
+  o2Pct: 20.95,
+  co2Pct: 0.04,
+  arPct: 0.93,
+  ch4Pct: 0.0,
+  so2Pct: 0.0,
+};
+
+export const SUN_STAR: CustomStarConfig = {
+  name: 'Sol',
+  massSolar: 1.0,
+  radiusSolar: 1.0,
+  tempK: 5778,
+};
+
+export const STAR_PRESETS: { id: string; label: string; config: CustomStarConfig }[] = [
+  {
+    id: 'M',
+    label: 'M (Verm.)',
+    config: { name: 'Anã Vermelha', massSolar: 0.4, radiusSolar: 0.45, tempK: 3400 },
+  },
+  {
+    id: 'K',
+    label: 'K (Laranja)',
+    config: { name: 'Anã Laranja', massSolar: 0.72, radiusSolar: 0.74, tempK: 4700 },
+  },
+  {
+    id: 'G',
+    label: 'Sol (G)',
+    config: { ...SUN_STAR },
+  },
+  {
+    id: 'F',
+    label: 'F (Amarelo)',
+    config: { name: 'Estrela F5V', massSolar: 1.25, radiusSolar: 1.22, tempK: 6450 },
+  },
+  {
+    id: 'A',
+    label: 'A (Branco)',
+    config: { name: 'Estrela A2V', massSolar: 1.8, radiusSolar: 1.55, tempK: 8400 },
+  },
+];
+
+export function makeEarthPresetConfig(seed: number, base?: GenerationConfig): GenerationConfig {
+  return {
+    ...(base ?? DEFAULT_CONFIG),
+    seed,
+    preset: { mode: 'fixed', class: 'earth' },
+    seaLevelOffset: 0,
+    temperatureOffsetC: 0,
+    tectonicPlates: 15,
+    roughness: 1.0,
+    moistureMultiplier: 1.0,
+    customPhysics: { ...EARTH_PHYSICS },
+    customAtmosphere: { ...EARTH_ATMOSPHERE },
+    customStar: { ...SUN_STAR },
+  };
+}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, Flag, Thermometer, Droplets, Compass } from 'lucide-react';
+import { Activity, Flag, Thermometer, Droplets, Compass, Sun } from 'lucide-react';
 import type { PlanetStats, TerritoryInfo } from '../lib/types';
 import { formatCoord } from '../lib/projections';
 
@@ -114,6 +114,62 @@ export const PlanetStatsPanel: React.FC<PlanetStatsPanelProps> = ({
               )}
             </div>
           </div>
+
+          {/* Host Star Telemetry */}
+          {stats.star && (
+            <section>
+              <h3 className="flex items-center gap-1.5 text-xs font-medium text-[#b6c0cc] mb-2">
+                <Sun className="w-3.5 h-3.5 text-[#c78d46]" />
+                Estrela hospedeira
+              </h3>
+              <div className="bg-[#0f1215] border border-[#2a313b] rounded-sm p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-3 h-3 rounded-[2px] shrink-0 border border-white/25"
+                      style={{ backgroundColor: stats.star.colorHex }}
+                    />
+                    <span className="text-xs font-medium text-[#e6ebf1] truncate">
+                      {stats.star.name}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono-data px-1.5 py-0.5 rounded-sm bg-[#1c2128] border border-[#2a313b] text-[#e6ebf1]">
+                    {stats.star.spectralClass}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono-data">
+                  <div>
+                    <div className="text-[10px] font-sans text-[#6c7785]">Massa</div>
+                    <div className="text-[#e6ebf1]">{stats.star.massSolar.toFixed(2)} M☉</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans text-[#6c7785]">Raio</div>
+                    <div className="text-[#e6ebf1]">{stats.star.radiusSolar.toFixed(2)} R☉</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans text-[#6c7785]">Temperatura</div>
+                    <div className="text-[#e6ebf1]">{Math.round(stats.star.tempK)} K</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans text-[#6c7785]">Luminosidade</div>
+                    <div className="text-[#e6ebf1]">{stats.star.luminositySolar.toFixed(2)} L☉</div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[10px] pt-1.5 border-t border-[#2a313b]">
+                  <span className="font-mono-data text-[#95a0ae]">
+                    ZH: {stats.star.hzInnerAu.toFixed(2)}–{stats.star.hzOuterAu.toFixed(2)} UA
+                  </span>
+                  <span
+                    className={
+                      stats.star.inHabitableZone ? 'text-[#7fd1a8]' : 'text-[#e0b277]'
+                    }
+                  >
+                    {stats.star.inHabitableZone ? 'Na zona habitável' : 'Fora da zona'}
+                  </span>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Physical Telemetry Grid (Universe Sandbox Style) */}
           <section>

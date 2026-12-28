@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanetClass {
+    Earth,
     Terraformed,
     Oceanic,
     Supercontinent,
@@ -18,6 +19,7 @@ pub enum PlanetClass {
 impl PlanetClass {
     pub fn label_pt(self) -> &'static str {
         match self {
+            PlanetClass::Earth => "Terra (Parâmetros Reais)",
             PlanetClass::Terraformed => "Terraformado (Tipo Terra)",
             PlanetClass::Oceanic => "Oceânico / Arquipélago",
             PlanetClass::Supercontinent => "Supercontinente",
@@ -34,7 +36,8 @@ impl PlanetClass {
     pub fn is_habitable(self) -> bool {
         matches!(
             self,
-            PlanetClass::Terraformed
+            PlanetClass::Earth
+                | PlanetClass::Terraformed
                 | PlanetClass::Oceanic
                 | PlanetClass::Supercontinent
                 | PlanetClass::ColdHabitable
@@ -45,7 +48,8 @@ impl PlanetClass {
     pub fn has_liquid_water(self) -> bool {
         matches!(
             self,
-            PlanetClass::Terraformed
+            PlanetClass::Earth
+                | PlanetClass::Terraformed
                 | PlanetClass::Oceanic
                 | PlanetClass::Supercontinent
                 | PlanetClass::ColdHabitable
@@ -61,6 +65,7 @@ impl PlanetClass {
     /// Target water coverage ratio (0.0..1.0) before user sea_level_offset
     pub fn base_water_ratio(self) -> f32 {
         match self {
+            PlanetClass::Earth => 0.71,
             PlanetClass::Terraformed => 0.70,
             PlanetClass::Oceanic => 0.84,
             PlanetClass::Supercontinent => 0.64,
@@ -77,6 +82,7 @@ impl PlanetClass {
     /// Target fraction of tectonic plates that are continental
     pub fn continental_fraction(self) -> f32 {
         match self {
+            PlanetClass::Earth => 0.42,
             PlanetClass::Terraformed => 0.40,
             PlanetClass::Oceanic => 0.22,
             PlanetClass::Supercontinent => 0.48,
@@ -120,6 +126,53 @@ pub enum MapLayer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CustomPhysicsConfig {
+    pub radius_earth: f32,
+    pub density_g_cm3: f32,
+    pub orbital_distance_au: f32,
+    pub rotation_period_hours: f32,
+    pub axial_tilt_deg: f32,
+    pub albedo: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAtmosphereConfig {
+    pub surface_pressure_atm: f32,
+    pub n2_pct: f32,
+    pub o2_pct: f32,
+    pub co2_pct: f32,
+    pub ar_pct: f32,
+    pub ch4_pct: f32,
+    pub so2_pct: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomStarConfig {
+    pub name: String,
+    pub mass_solar: f32,
+    pub radius_solar: f32,
+    pub temp_k: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StarInfo {
+    pub name: String,
+    pub spectral_class: String,
+    pub mass_solar: f32,
+    pub radius_solar: f32,
+    pub temp_k: f32,
+    pub luminosity_solar: f32,
+    pub color_hex: String,
+    pub hz_inner_au: f32,
+    pub hz_outer_au: f32,
+    pub in_habitable_zone: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GenerationConfig {
     pub seed: u64,
     #[serde(default)]
@@ -150,6 +203,12 @@ pub struct GenerationConfig {
     /// Allow generating territories even on uninhabited worlds
     #[serde(default)]
     pub force_territories: bool,
+    #[serde(default)]
+    pub custom_physics: Option<CustomPhysicsConfig>,
+    #[serde(default)]
+    pub custom_atmosphere: Option<CustomAtmosphereConfig>,
+    #[serde(default)]
+    pub custom_star: Option<CustomStarConfig>,
 }
 
 fn default_true() -> bool {
@@ -186,6 +245,9 @@ impl Default for GenerationConfig {
             territory_count: default_territories(),
             enable_territories: true,
             force_territories: false,
+            custom_physics: None,
+            custom_atmosphere: None,
+            custom_star: None,
         }
     }
 }
@@ -254,6 +316,8 @@ pub struct PlateMeta {
     pub is_continental: bool,
     pub center: [f32; 3],
     pub velocity: [f32; 3],
+    pub euler_pole: [f32; 3],
+    pub weight: f32,
     pub base_height: f32,
     pub color: [u8; 3],
 }
@@ -298,6 +362,7 @@ pub struct PlanetStats {
     pub biome_breakdown: Vec<BiomeShare>,
     pub territories: Vec<TerritoryInfo>,
     pub cities: Vec<CityInfo>,
+    pub star: StarInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

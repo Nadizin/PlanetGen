@@ -85,6 +85,9 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         &tect.volcanism,
         config.temperature_offset_c,
         config.moisture_multiplier,
+        config.custom_physics.as_ref(),
+        config.custom_atmosphere.as_ref(),
+        config.custom_star.as_ref(),
     );
 
     let terr = territories::generate_territories(
@@ -179,7 +182,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         seed: config.seed,
         planet_class,
         class_label: planet_class.label_pt().to_string(),
-        habitable: planet_class.is_habitable(),
+        habitable: clim.is_habitable_effective,
         esi: clim.esi,
         mass_earth: clim.mass_earth,
         radius_km: clim.radius_km,
@@ -212,6 +215,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         biome_breakdown,
         territories: terr.territories,
         cities: terr.cities,
+        star: clim.star,
     };
 
     PlanetGrid {
@@ -525,5 +529,82 @@ mod tests {
         let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("assets");
         std::fs::create_dir_all(&out_dir).expect("create assets dir");
         std::fs::write(out_dir.join("preview-map.png"), png).expect("write preview-map.png");
+    }
+
+    #[test]
+    fn earth_sun_preset_exact_parameters() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 2026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Earth),
+            ..Default::default()
+        });
+        let s = &grid.stats;
+        assert!((s.radius_km - 6371.0).abs() < 1.0);
+        assert!((s.mass_earth - 1.0).abs() < 0.01);
+        assert!((s.gravity_g - 1.0).abs() < 0.01);
+        assert!((s.orbital_period_days - 365.256).abs() < 0.5);
+        assert!((s.axial_tilt_deg - 23.44).abs() < 0.01);
+        assert!((s.surface_pressure_atm - 1.0).abs() < 0.01);
+        assert_eq!(s.star.name, "Sol");
+        assert!((s.star.temp_k - 5778.0).abs() < 0.1);
+        assert!((s.star.luminosity_solar - 1.0).abs() < 0.01);
+        assert!(s.star.in_habitable_zone);
+        assert!(s.mean_temp_c > 9.0 && s.mean_temp_c < 22.0, "Earth mean temp={}", s.mean_temp_c);
+        assert!(s.esi > 0.94, "Earth ESI={}", s.esi);
+        assert!(s.water_coverage_pct > 62.0 && s.water_coverage_pct < 80.0);
+        let n2 = s.atmosphere.iter().find(|g| g.symbol == "N₂").unwrap().percentage;
+        let o2 = s.atmosphere.iter().find(|g| g.symbol == "O₂").unwrap().percentage;
+        assert!((n2 - 78.08).abs() < 0.1);
+        assert!((o2 - 20.95).abs() < 0.1);
+    }
+
+    #[test]
+    fn custom_star_and_atmosphere_affect_climate() {
+        let cool = generate_planet(GenerationConfig {
+            seed: 555,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Earth),
+            custom_star: Some(CustomStarConfig {
+                name: "Gliese-Test".into(),
+                mass_solar: 0.5,
+                radius_solar: 0.6,
+                temp_k: 3600.0,
+            }),
+            custom_atmosphere: Some(CustomAtmosphereConfig {
+                surface_pressure_atm: 0.5,
+                n2_pct: 95.0,
+                o2_pct: 5.0,
+                co2_pct: 0.0,
+                ar_pct: 0.0,
+                ch4_pct: 0.0,
+                so2_pct: 0.0,
+            }),
+            ..Default::default()
+        });
+        let hot = generate_planet(GenerationConfig {
+            seed: 555,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Earth),
+            custom_star: Some(CustomStarConfig {
+                name: "HotStar".into(),
+                mass_solar: 1.5,
+                radius_solar: 1.3,
+                temp_k: 6600.0,
+            }),
+            custom_atmosphere: Some(CustomAtmosphereConfig {
+                surface_pressure_atm: 8.0,
+                n2_pct: 20.0,
+                o2_pct: 0.0,
+                co2_pct: 75.0,
+                ar_pct: 0.0,
+                ch4_pct: 5.0,
+                so2_pct: 0.0,
+            }),
+            ..Default::default()
+        });
+        assert!(hot.stats.mean_temp_c > cool.stats.mean_temp_c + 100.0);
+        // Kepler's law: higher star mass at same 1 AU -> shorter orbital period
+        assert!(hot.stats.orbital_period_days < cool.stats.orbital_period_days);
     }
 }

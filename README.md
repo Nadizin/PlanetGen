@@ -57,7 +57,9 @@ A maior parte dos mundos sorteados no modo padrão é habitável ou terraformada
 
 O que o aplicativo já traz nesta versão:
 
-- **Dez classes planetárias**: terraformado (tipo Terra), oceânico, supercontinente, frio habitável, pós-terraformação marciana, árido, congelado, vulcânico, sem atmosfera (com crateras) e tóxico.
+- **Onze classes planetárias e preset Terra + Sol**: além de mundos terraformados, oceânicos, supercontinentes, frios habitáveis, marcianos pós-terraformação, áridos, congelados, vulcânicos, sem atmosfera e tóxicos, há um preset com os parâmetros reais da Terra e do Sol (raio, densidade, gravidade, inclinação axial, composição atmosférica, temperatura de equilíbrio e luminosidade solar).
+- **Estrela, física orbital e atmosfera personalizáveis**: os painéis laterais permitem ajustar massa, raio e temperatura da estrela hospedeira (com cálculo da luminosidade e da zona habitável), parâmetros físicos e orbitais do planeta (com período orbital pela 3ª Lei de Kepler) e pressão e mistura de gases (`N₂`, `O₂`, `CO₂`, `Ar`, `CH₄`, `SO₂`) ligados diretamente ao efeito estufa e à temperatura final.
+- **Placas tectônicas com cinemática esférica**: tamanhos hierárquicos (placas maiores, médias e microplacas), curvatura e falhas transformantes em duas etapas e movimento por polos de Euler (`v = ω × p`), variando naturalmente entre zonas convergentes, transformantes e divergentes ao longo da mesma fronteira.
 - **Cinco projeções 2D**: Mollweide (Equal-Area, padrão ao abrir), Planisfério (Natural Earth), Robinson, Equiretangular e Mercator.
 - **Oito modos de visualização**: Satélite, Relevo, Infravermelho Térmico (baseado em radiação σT⁴), Água e Hidrologia, Biomas, Tectônica, Territórios e Planisfério físico-político.
 - **LOD adaptativo no mapa 2D**: a resolução base fica leve de longe e o backend gera tiles regionais de maior resolução conforme o usuário aproxima o zoom, mantendo bordas de territórios e litorais nítidos sem pesar o uso diário.

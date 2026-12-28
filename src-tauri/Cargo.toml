@@ -1,6 +1,6 @@
 [package]
 name = "planetgen"
-version = "0.1.0"
+version = "0.2.0"
 description = "Gerador e simulador procedural de planetas em 2D e 3D"
 authors = ["PlanetGen Contributors"]
 license = "MIT"

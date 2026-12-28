@@ -82,13 +82,38 @@ fn generate_plates(
         }
     }
 
+    // Assign hierarchical power-law plate sizes:
+    // ~38% major plates, ~37% medium plates, ~25% microplates (Nazca/Caribbean-like wedges)
+    let mut size_roles: Vec<f32> = Vec::with_capacity(centers.len());
+    for i in 0..centers.len() {
+        let frac = (i as f32) / (centers.len().max(1) as f32);
+        let weight = if frac < 0.38 {
+            rng.range_f32(0.15, 0.25)
+        } else if frac < 0.75 {
+            rng.range_f32(-0.02, 0.08)
+        } else {
+            rng.range_f32(-0.18, -0.07)
+        };
+        size_roles.push(weight);
+    }
+    // Shuffle weights so plate sizes distribute naturally across the sphere
+    for i in (1..size_roles.len()).rev() {
+        let j = rng.range_usize(0, i + 1);
+        size_roles.swap(i, j);
+    }
+
     let mut plates = Vec::with_capacity(centers.len());
     for (i, center) in centers.into_iter().enumerate() {
-        // Tangent drift velocity on sphere
-        let rand_axis = rng.random_unit_vec3();
-        let tangent = normalize3(cross3(center, rand_axis));
-        let speed = rng.range_f32(0.35, 1.0);
-        let velocity = [tangent[0] * speed, tangent[1] * speed, tangent[2] * speed];
+        // Rigid-body spherical motion via Euler pole: v(p) = euler_pole x p
+        let euler_axis = rng.random_unit_vec3();
+        let angular_speed = rng.range_f32(0.45, 1.15);
+        let euler_pole = [
+            euler_axis[0] * angular_speed,
+            euler_axis[1] * angular_speed,
+            euler_axis[2] * angular_speed,
+        ];
+        // Representative tangent velocity at plate center (kept for metadata compatibility)
+        let velocity = cross3(euler_pole, center);
         let cont = is_cont[i];
         let base_height = if cont {
             rng.range_f32(450.0, 1450.0)
@@ -96,10 +121,10 @@ fn generate_plates(
             rng.range_f32(-4200.0, -2400.0)
         };
 
-        // Golden-angle palette for tectonic visualization
+        // Restrained cartographic hues for tectonic plate layer
         let hue = ((i as f32) * 137.508) % 360.0;
-        let sat = if cont { 0.56 } else { 0.52 };
-        let val = if cont { 0.78 } else { 0.44 };
+        let sat = if cont { 0.44 } else { 0.40 };
+        let val = if cont { 0.76 } else { 0.44 };
         let color = hsv_to_rgb(hue, sat, val);
 
         plates.push(PlateMeta {
@@ -107,6 +132,8 @@ fn generate_plates(
             is_continental: cont,
             center,
             velocity,
+            euler_pole,
+            weight: size_roles[i],
             base_height,
             color,
         });
@@ -194,43 +221,62 @@ pub fn simulate_tectonics(
                 let lon = u * 360.0 - 180.0;
                 let p = lat_lon_to_vec3(lat, lon);
 
-                // Domain-warp position for organic, jagged tectonic boundaries
-                let warp_amp = 0.14;
-                let wx = fbm3(p, warp_seed, 3, 2.2, 2.0, 0.5) * warp_amp;
-                let wy = fbm3(p, warp_seed ^ 0x2222, 3, 2.2, 2.0, 0.5) * warp_amp;
-                let wz = fbm3(p, warp_seed ^ 0x4444, 3, 2.2, 2.0, 0.5) * warp_amp;
-                let pw = normalize3([p[0] + wx, p[1] + wy, p[2] + wz]);
+                // 2-stage geological boundary warping:
+                // Stage 1: sweeping macro arcuate curvature (trenches & continental arcs)
+                let w1x = fbm3(p, warp_seed, 3, 1.65, 2.05, 0.5) * 0.25;
+                let w1y = fbm3(p, warp_seed ^ 0x2222, 3, 1.65, 2.05, 0.5) * 0.25;
+                let w1z = fbm3(p, warp_seed ^ 0x4444, 3, 1.65, 2.05, 0.5) * 0.25;
+                let p_arc = normalize3([p[0] + w1x, p[1] + w1y, p[2] + w1z]);
 
-                // Nearest & second-nearest plate on the unit sphere (chord/dot distance)
+                // Stage 2: meso stepped fracture & transform-fault shear offsets
+                let w2x = fbm3(p_arc, warp_seed ^ 0x6611, 3, 5.4, 2.1, 0.5) * 0.075;
+                let w2y = fbm3(p_arc, warp_seed ^ 0x7722, 3, 5.4, 2.1, 0.5) * 0.075;
+                let w2z = fbm3(p_arc, warp_seed ^ 0x8833, 3, 5.4, 2.1, 0.5) * 0.075;
+                let pw = normalize3([p_arc[0] + w2x, p_arc[1] + w2y, p_arc[2] + w2z]);
+
+                // Weighted spherical Voronoi for hierarchical major/medium/microplate sizes
                 let mut best_i = 0usize;
-                let mut best_dot = -2.0f32;
+                let mut best_eff = f32::INFINITY;
                 let mut second_i = 0usize;
-                let mut second_dot = -2.0f32;
+                let mut second_eff = f32::INFINITY;
 
                 for (i, pl) in plates.iter().enumerate() {
-                    let d = dot3(pw, pl.center);
-                    if d > best_dot {
-                        second_dot = best_dot;
+                    let ang = dot3(pw, pl.center).clamp(-1.0, 1.0).acos();
+                    let eff = ang - pl.weight;
+                    if eff < best_eff {
+                        second_eff = best_eff;
                         second_i = best_i;
-                        best_dot = d;
+                        best_eff = eff;
                         best_i = i;
-                    } else if d > second_dot {
-                        second_dot = d;
+                    } else if eff < second_eff {
+                        second_eff = eff;
                         second_i = i;
                     }
                 }
 
-                let d1 = best_dot.clamp(-1.0, 1.0).acos();
-                let d2 = second_dot.clamp(-1.0, 1.0).acos();
-                let border_dist = (d2 - d1).max(0.0);
+                let border_dist = (second_eff - best_eff).max(0.0);
 
                 let pl1 = &plates[best_i];
                 let pl2 = &plates[second_i];
 
-                // Compute convergence (>0) vs divergence (<0) across plate boundary
-                let dir_1_to_2 = normalize3(sub3(pl2.center, pl1.center));
-                let rel_vel = sub3(pl1.velocity, pl2.velocity);
-                let convergence = dot3(rel_vel, dir_1_to_2); // >0 colliding, <0 rifting
+                // Local rigid-body velocity from Euler poles: v(p) = omega x p
+                let v1 = cross3(pl1.euler_pole, p);
+                let v2 = cross3(pl2.euler_pole, p);
+                let rel_vel = sub3(v1, v2);
+
+                // Tangent boundary normal on sphere pointing from plate 1 toward plate 2
+                let raw_diff = sub3(pl2.center, pl1.center);
+                let radial = dot3(raw_diff, p);
+                let tangent_diff = [
+                    raw_diff[0] - p[0] * radial,
+                    raw_diff[1] - p[1] * radial,
+                    raw_diff[2] - p[2] * radial,
+                ];
+                let b_normal = normalize3(tangent_diff);
+                // Naturally varies along boundary between convergent, transform shear, and divergent!
+                let convergence = dot3(rel_vel, b_normal);
+                let shear_vec = cross3(rel_vel, b_normal);
+                let shear = (dot3(shear_vec, shear_vec)).sqrt();
 
                 // Smooth boundary factor
                 let b_width = 0.16;
@@ -246,8 +292,12 @@ pub fn simulate_tectonics(
                     elev = elev * (1.0 - t) + pl2.base_height * t;
                 }
 
-                // Orogeny / trenches / mid-ocean ridges
+                // Orogeny / trenches / mid-ocean ridges / transform shear fracture lines
                 let mut volc = 0.0f32;
+                if shear > 0.25 && convergence.abs() < 0.22 {
+                    // Transform fault ridges and linear valleys
+                    elev += ((shear - 0.25).min(1.0) * b_sharp) * 420.0 * roughness;
+                }
                 if convergence > 0.08 {
                     let push = (convergence - 0.08).min(1.4) * b_sharp;
                     if pl1.is_continental && pl2.is_continental {

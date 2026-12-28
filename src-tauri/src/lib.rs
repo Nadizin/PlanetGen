@@ -91,15 +91,10 @@ fn generate_planet(
     let history_id = store.next_id;
     store.next_id += 1;
 
-    // Avoid duplicating exact same seed+class+sliders back-to-back at the top
+    // Avoid duplicating exact same full configuration back-to-back at the top
+    let out_json = serde_json::to_string(&out_config).unwrap_or_default();
     let already_exists = store.history.iter().any(|h| {
-        h.config.seed == out_config.seed
-            && h.config.preset == out_config.preset
-            && (h.config.sea_level_offset - out_config.sea_level_offset).abs() < 0.001
-            && (h.config.temperature_offset_c - out_config.temperature_offset_c).abs() < 0.01
-            && h.config.tectonic_plates == out_config.tectonic_plates
-            && h.config.force_territories == out_config.force_territories
-            && h.config.territory_count == out_config.territory_count
+        serde_json::to_string(&h.config).unwrap_or_default() == out_json
     });
 
     if !already_exists {
