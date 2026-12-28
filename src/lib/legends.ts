@@ -1,0 +1,111 @@
+import type { MapLayer, PlanetStats } from './types';
+
+export interface LegendInfo {
+  title: string;
+  subtitle?: string;
+  gradient?: string;
+  minLabel?: string;
+  midLabel?: string;
+  maxLabel?: string;
+  swatches?: { color: string; label: string }[];
+}
+
+export function getLayerLegend(layer: MapLayer, stats: PlanetStats | null): LegendInfo {
+  switch (layer) {
+    case 'satellite':
+      return {
+        title: 'Visão Natural (Satélite)',
+        subtitle: 'Relevo sombreado, biomas, rios e oceanos',
+        swatches: [
+          { color: '#144484', label: 'Oceano' },
+          { color: '#7a9e56', label: 'Planície' },
+          { color: '#22623a', label: 'Floresta' },
+          { color: '#d0b07a', label: 'Deserto' },
+          { color: '#e2ecf4', label: 'Gelo / Neve' },
+        ],
+      };
+
+    case 'elevation':
+      return {
+        title: 'Topografia & Batimetria',
+        subtitle: 'Curvas de nível a cada 800 m',
+        gradient:
+          'linear-gradient(90deg, #061438 0%, #1862a2 30%, #76cede 44%, #2e8048 48%, #c4bc68 65%, #a87648 78%, #caccd4 92%, #f8faff 100%)',
+        minLabel: stats ? `${(stats.deepestTrenchM / 1000).toFixed(1)} km` : '-6.8 km',
+        midLabel: '0 m (Mar)',
+        maxLabel: stats ? `+${(stats.highestPeakM / 1000).toFixed(1)} km` : '+5.6 km',
+      };
+
+    case 'infrared':
+      return {
+        title: 'Infravermelho Térmico (FLIR)',
+        subtitle: 'Emissão térmica σT⁴ e zonas vulcânicas',
+        // Scientific FLIR Ironbow thermal radiation color map
+        gradient:
+          // unslop-anything-ignore slop-gradient
+          'linear-gradient(90deg, #080a1c 0%, #22125c 18%, #681a80 36%, #b63458 54%, #e86c28 70%, #f8be34 86%, #fcf8e0 100%)',
+        minLabel: stats ? `${stats.minTempC.toFixed(0)} °C` : 'Frio',
+        midLabel: stats ? `${stats.meanTempC.toFixed(0)} °C` : 'Médio',
+        maxLabel: stats ? `${stats.maxTempC.toFixed(0)} °C` : 'Quente',
+      };
+
+    case 'water':
+      return {
+        title: 'Água, Umidade & Rios',
+        subtitle: 'Profundidade oceânica e umidade continental',
+        gradient:
+          'linear-gradient(90deg, #051230 0%, #167cbc 34%, #4ad2e8 46%, #945c34 52%, #c4a862 66%, #68ae86 80%, #1848a8 100%)',
+        minLabel: 'Fossa / Seco',
+        midLabel: 'Costa / Médio',
+        maxLabel: 'Úmido / Rio',
+      };
+
+    case 'biomes':
+      return {
+        title: 'Biomas & Superfície',
+        swatches: stats?.biomeBreakdown.slice(0, 6).map((b) => ({
+          color: b.color,
+          label: `${b.name} (${b.percentage.toFixed(1)}%)`,
+        })) ?? [
+          { color: '#144484', label: 'Oceano' },
+          { color: '#3a763e', label: 'Floresta' },
+          { color: '#d0b07a', label: 'Deserto' },
+        ],
+      };
+
+    case 'tectonics':
+      return {
+        title: 'Placas Tectônicas',
+        subtitle: stats ? `${stats.plateCount} placas simuladas` : undefined,
+        swatches: [
+          { color: '#f43f5e', label: 'Convergente (Cordilheiras)' },
+          { color: '#22d3ee', label: 'Divergente (Dorsais/Rift)' },
+          { color: '#facc15', label: 'Vulcanismo Ativo' },
+          { color: '#f5f8ff', label: 'Limite de Placa' },
+        ],
+      };
+
+    case 'territories':
+      return {
+        title: 'Territórios & Regiões',
+        subtitle:
+          stats && stats.territoryCount > 0
+            ? `${stats.territoryCount} territórios com fronteiras naturais`
+            : 'Sem territórios (ative nas configurações se desejar)',
+      };
+
+    case 'atlas':
+      return {
+        title: 'Planisfério (Mapa-Múndi)',
+        subtitle: 'Atlas físico-político clássico',
+        swatches: [
+          { color: '#2a5e96', label: 'Oceano profundo' },
+          { color: '#7fb3d8', label: 'Plataforma costeira' },
+          { color: '#b7d49c', label: 'Planícies baixas' },
+          { color: '#ebe2b8', label: 'Planaltos' },
+          { color: '#b68462', label: 'Cordilheiras' },
+          { color: '#f4f7fa', label: 'Gelo e neve' },
+        ],
+      };
+  }
+}

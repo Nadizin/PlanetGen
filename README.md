@@ -1,0 +1,220 @@
+<a id="readme-top"></a>
+
+[![Stargazers][stars-shield]][stars-url]
+[![Issues][issues-shield]][issues-url]
+[![License][license-shield]][license-url]
+
+<br />
+<div align="center">
+  <a href="https://github.com/Nadizin/PlanetGen">
+    <img src="assets/logo.png" alt="Logo do PlanetGen" width="80" height="80">
+  </a>
+
+  <h3 align="center">PlanetGen</h3>
+
+  <p align="center">
+    Aplicativo desktop open-source para Windows e Linux que gera e simula planetas em 2D e 3D a partir de seeds.
+    <br />
+    <a href="https://github.com/Nadizin/PlanetGen"><strong>Explorar documentação »</strong></a>
+    <br />
+    <br />
+    <a href="https://github.com/Nadizin/PlanetGen/issues/new?labels=bug">Reportar Bug</a>
+    &middot;
+    <a href="https://github.com/Nadizin/PlanetGen/issues/new?labels=enhancement">Sugerir Funcionalidade</a>
+  </p>
+</div>
+
+<details>
+  <summary>Índice</summary>
+  <ol>
+    <li>
+      <a href="#sobre-o-projeto">Sobre o Projeto</a>
+      <ul>
+        <li><a href="#feito-com">Feito Com</a></li>
+      </ul>
+    </li>
+    <li>
+      <a href="#comecando">Começando</a>
+      <ul>
+        <li><a href="#pre-requisitos">Pré-requisitos</a></li>
+        <li><a href="#instalacao">Instalação</a></li>
+      </ul>
+    </li>
+    <li><a href="#uso">Uso</a></li>
+    <li><a href="#estrutura-do-projeto">Estrutura do Projeto</a></li>
+    <li><a href="#licenca">Licença</a></li>
+    <li><a href="#contato">Contato</a></li>
+  </ol>
+</details>
+
+## Sobre o Projeto
+
+[![Prévia do mapa gerado pelo PlanetGen][product-screenshot]](https://github.com/Nadizin/PlanetGen)
+
+O PlanetGen nasceu da vontade de ter uma ferramenta simples e direta para gerar planetas inteiros, com relevo, clima e dados físicos parecidos com os que aparecem no Universe Sandbox, mas com foco principal em mapas 2D. A geração roda em Rust com multi-threading (`rayon`) e usa um PRNG determinístico (`SplitMix64` e `Xoshiro256**`), de modo que uma mesma seed produz o mesmo planeta tanto no Windows quanto no Linux.
+
+A maior parte dos mundos sorteados no modo padrão é habitável ou terraformada, embora também apareçam planetas áridos, congelados, vulcânicos, tóxicos ou rochosos sem atmosfera. Todo o terreno é calculado sobre uma esfera 3D para evitar emendas nos polos e no meridiano de 180°, passando por simulação de placas tectônicas, erosão hidráulica, ventos, sombra de chuva orográfica, rios, biomas e fronteiras territoriais.
+
+O que o aplicativo já traz nesta versão:
+
+- **Dez classes planetárias**: terraformado (tipo Terra), oceânico, supercontinente, frio habitável, pós-terraformação marciana, árido, congelado, vulcânico, sem atmosfera (com crateras) e tóxico.
+- **Cinco projeções 2D**: Mollweide (Equal-Area, padrão ao abrir), Planisfério (Natural Earth), Robinson, Equiretangular e Mercator.
+- **Oito modos de visualização**: Satélite, Relevo, Infravermelho Térmico (baseado em radiação σT⁴), Água e Hidrologia, Biomas, Tectônica, Territórios e Planisfério físico-político.
+- **LOD adaptativo no mapa 2D**: a resolução base fica leve de longe e o backend gera tiles regionais de maior resolução conforme o usuário aproxima o zoom, mantendo bordas de territórios e litorais nítidos sem pesar o uso diário.
+- **Planeta 3D manipulável**: renderizado em Three.js com iluminação total em 360° por padrão (além do modo Dia/Noite opcional), *normal map*, relevo 3D ajustável, nuvens, atmosfera, grade de latitude/longitude e rotação livre por mouse ou teclado.
+- **Controle de territórios**: é possível ativar ou desativar a geração de territórios nas configurações, além de ocultar ou mostrar nomes, capitais e cidades a qualquer momento pela barra superior.
+- **Painel de telemetria e inspeção por ponto**: exibe massa, raio, densidade, gravidade, velocidade de escape, órbita, inclinação axial, pressão e composição atmosférica, temperaturas (mínima, média e máxima em °C e K), cobertura de água, índice ESI e lista de territórios.
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+### Feito Com
+
+* [![Rust][Rust-badge]][Rust-url]
+* [![Tauri][Tauri-badge]][Tauri-url]
+* [![React][React-badge]][React-url]
+* [![TypeScript][TypeScript-badge]][TypeScript-url]
+* [![Three.js][Three-badge]][Three-url]
+* [![WebGL2][WebGL-badge]][WebGL-url]
+* [![Tailwind CSS][Tailwind-badge]][Tailwind-url]
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Começando
+
+Você pode baixar o executável pronto para Windows na aba de [Releases](https://github.com/Nadizin/PlanetGen/releases) (mantendo `planetgen.exe` e `WebView2Loader.dll` na mesma pasta) ou compilar o projeto a partir do código-fonte.
+
+### Pré-requisitos
+
+- [Node.js](https://nodejs.org/) 20 ou superior
+- [Rust](https://www.rust-lang.org/tools/install) (canal `stable`) e Cargo
+- No **Linux (Debian/Ubuntu)**, as dependências de sistema do Tauri/WebKitGTK:
+
+  ```bash
+  sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
+
+### Instalação
+
+1. Clone o repositório:
+
+   ```bash
+   git clone https://github.com/Nadizin/PlanetGen.git
+   cd PlanetGen
+   ```
+
+2. Instale as dependências do frontend:
+
+   ```bash
+   npm install
+   ```
+
+3. Rode em modo de desenvolvimento:
+
+   ```bash
+   npm run tauri dev
+   ```
+
+   *(No Windows PowerShell com política de scripts restrita, substitua `npm` por `npm.cmd`.)*
+
+4. Para gerar o executável ou instalador de produção:
+
+   ```bash
+   npm run tauri build
+   ```
+
+   Os arquivos finais ficam em `src-tauri/target/release/` (e os instaladores em `src-tauri/target/release/bundle/`). No Windows, caso queira apenas o binário portátil sem instalador, use `npm run tauri build -- --no-bundle`.
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Uso
+
+Ao abrir o aplicativo, um planeta aleatório já é gerado e exibido em projeção Mollweide. A partir daí, você pode ajustar tipo, seed, nível da água, temperatura, quantidade de placas tectônicas, rugosidade, umidade e territórios no painel esquerdo.
+
+Atalhos disponíveis fora dos campos de texto:
+
+| Tecla | Ação |
+| :--- | :--- |
+| `1` a `8` | Alterna entre os modos de mapa (Satélite, Relevo, Infravermelho, Água, Biomas, Tectônica, Territórios e Planisfério) |
+| `Tab` | Alterna entre o Mapa 2D e o Planeta 3D |
+| `G` | Gera um novo planeta aleatório |
+| Setas (no 3D) | Giram o planeta |
+
+Outras ações úteis:
+
+- Clique em qualquer ponto do mapa 2D ou do planeta 3D para fixar o inspetor de coordenadas com altitude, profundidade, temperatura, fluxo infravermelho, umidade, placa tectônica e território.
+- Use o botão **Nomes/Territórios** na barra superior para ligar ou desligar rótulos rapidamente, ou desmarque **Gerar territórios e nomes** nas configurações para criar mundos puramente físicos.
+- Use **Gerar 4 Planetas na Galeria** para comparar seeds lado a lado e clique no ícone de download no topo para exportar a camada ativa em PNG.
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Estrutura do Projeto
+
+```text
+├── assets/                   # Ícone e imagem de prévia do README
+├── src/
+│   ├── components/
+│   │   ├── ControlPanel.tsx      # Configurações de geração e galeria da sessão
+│   │   ├── Globe3DCanvas.tsx     # Visualizador de Planeta 3D em Three.js
+│   │   ├── Map2DCanvas.tsx       # Mapa 2D em WebGL2 com projeções e LOD adaptativo
+│   │   ├── PlanetStatsPanel.tsx  # Painel de física, atmosfera, biomas e territórios
+│   │   ├── PointInspectorHud.tsx # Leitura detalhada do ponto selecionado
+│   │   └── TopBar.tsx            # Barra superior, camadas e alternância 2D/3D
+│   ├── lib/
+│   │   ├── api.ts                # Chamadas IPC para o backend Rust
+│   │   ├── detailTexture.ts      # Textura procedural tileável para o mapa 2D
+│   │   ├── legends.ts            # Escalas e legendas de cada camada
+│   │   ├── projections.ts        # Projeções Mollweide, Natural Earth, Robinson, Equiretangular e Mercator
+│   │   └── types.ts              # Tipos compartilhados entre interface e backend
+│   └── App.tsx
+└── src-tauri/
+    └── src/
+        ├── lib.rs                # Comandos Tauri e cache de histórico
+        ├── main.rs               # Ponto de entrada desktop
+        └── planet/
+            ├── climate.rs        # Parâmetros físicos, ESI, temperatura, umidade e rios
+            ├── mod.rs            # Orquestração, inspeção de ponto e testes unitários
+            ├── noise.rs          # PRNG determinístico, Perlin 3D, FBM, ridged, Worley e dunas
+            ├── renderer.rs       # Renderização das 8 camadas, tiles regionais e normal map
+            ├── tectonics.rs      # Placas tectônicas, crateras e erosão hidráulica
+            ├── territories.rs    # Territórios (Dijkstra ponderado por relevo) e cidades
+            └── types.rs          # Estruturas de dados da simulação
+```
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Licença
+
+Distribuído sob a licença MIT. Consulte o arquivo [LICENSE](LICENSE) para mais detalhes.
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Contato
+
+Nadizin - [@Nadizin](https://github.com/Nadizin)
+
+Link do projeto: [https://github.com/Nadizin/PlanetGen](https://github.com/Nadizin/PlanetGen)
+
+<p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+<!-- MARKDOWN LINKS & IMAGES -->
+[stars-shield]: https://img.shields.io/github/stars/Nadizin/PlanetGen.svg?style=for-the-badge
+[stars-url]: https://github.com/Nadizin/PlanetGen/stargazers
+[issues-shield]: https://img.shields.io/github/issues/Nadizin/PlanetGen.svg?style=for-the-badge
+[issues-url]: https://github.com/Nadizin/PlanetGen/issues
+[license-shield]: https://img.shields.io/github/license/Nadizin/PlanetGen.svg?style=for-the-badge
+[license-url]: https://github.com/Nadizin/PlanetGen/blob/main/LICENSE
+[product-screenshot]: assets/preview-map.png
+[Rust-badge]: https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white
+[Rust-url]: https://www.rust-lang.org/
+[Tauri-badge]: https://img.shields.io/badge/Tauri_v2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white
+[Tauri-url]: https://tauri.app/
+[React-badge]: https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB
+[React-url]: https://react.dev/
+[TypeScript-badge]: https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white
+[TypeScript-url]: https://www.typescriptlang.org/
+[Three-badge]: https://img.shields.io/badge/Three.js-000000?style=for-the-badge&logo=three.js&logoColor=white
+[Three-url]: https://threejs.org/
+[WebGL-badge]: https://img.shields.io/badge/WebGL2-990000?style=for-the-badge&logo=webgl&logoColor=white
+[WebGL-url]: https://www.khronos.org/webgl/
+[Tailwind-badge]: https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white
+[Tailwind-url]: https://tailwindcss.com/
