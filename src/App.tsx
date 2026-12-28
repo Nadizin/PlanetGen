@@ -7,18 +7,20 @@ import { Map2DCanvas } from './components/Map2DCanvas';
 import { Globe3DCanvas } from './components/Globe3DCanvas';
 import { PointInspectorHud } from './components/PointInspectorHud';
 import { AppSettingsModal } from './components/AppSettingsModal';
+import { ExportModal } from './components/ExportModal';
 import {
-  exportLayerPngWithDialog,
   fetchAuxTextureRgba,
   fetchLayerRgba,
   generatePlanet,
   getHistory,
   inspectPoint,
 } from './lib/api';
+import { renderAndSaveExport, type ExportOptions } from './lib/exportMap';
 import {
   loadPreferences,
   savePreferences,
   type AppPreferences,
+  type SatelliteStyle,
 } from './lib/preferences';
 import {
   DEFAULT_CONFIG,
@@ -36,6 +38,8 @@ import {
 export function App() {
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const [config, setConfig] = useState<GenerationConfig>(DEFAULT_CONFIG);
   const [appliedConfigJson, setAppliedConfigJson] = useState<string | null>(null);
@@ -156,6 +160,14 @@ export function App() {
     savePreferences(next);
   }, []);
 
+  const handleSatelliteStyleChange = useCallback((satelliteStyle: SatelliteStyle) => {
+    setPrefs((prev) => {
+      const next = { ...prev, satelliteStyle };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
   const isDirty = appliedConfigJson !== null && JSON.stringify(config) !== appliedConfigJson;
 
   // Debounced auto-apply (300 ms) using generationIdRef to discard stale requests
@@ -215,15 +227,40 @@ export function App() {
     [runGenerate],
   );
 
-  const handleExportPng = useCallback(async () => {
-    if (!stats) return;
-    try {
-      const saved = await exportLayerPngWithDialog(layer, stats.name);
-      if (saved) showToast(`Mapa salvo em ${saved}`);
-    } catch (err) {
-      setErrorMsg(String(err));
-    }
-  }, [stats, layer, showToast]);
+  const handleExportConfirm = useCallback(
+    async (opts: ExportOptions) => {
+      if (!stats) return;
+      setExporting(true);
+      setErrorMsg(null);
+      try {
+        let targetRgba = layerCacheRef.current[opts.layer];
+        if (!targetRgba) {
+          targetRgba = await fetchLayerRgba(opts.layer);
+          layerCacheRef.current[opts.layer] = targetRgba;
+        }
+        const saved = await renderAndSaveExport(opts, {
+          stats,
+          texWidth: texSize.width,
+          texHeight: texSize.height,
+          layerRgba: targetRgba,
+          cloudsRgba: auxTextures.clouds,
+          specularRgba: auxTextures.specular,
+          normalmapRgba: auxTextures.normalmap,
+          physARgba: auxTextures.physA,
+          physBRgba: auxTextures.physB,
+        });
+        if (saved) {
+          setExportOpen(false);
+          showToast(`Mapa salvo em ${saved}`);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setExporting(false);
+      }
+    },
+    [stats, texSize, auxTextures, showToast],
+  );
 
   const handleFocusTerritory = useCallback((t: TerritoryInfo) => {
     setFocusTarget({ lat: t.capitalLat, lon: t.capitalLon, ts: Date.now() });
@@ -298,6 +335,7 @@ export function App() {
         viewMode={viewMode}
         projection={projection}
         layer={layer}
+        satelliteStyle={prefs.satelliteStyle}
         showClouds={showClouds}
         showGrid={showGrid}
         showLabels={showLabels}
@@ -307,13 +345,14 @@ export function App() {
         onChangeViewMode={setViewMode}
         onChangeProjection={setProjection}
         onChangeLayer={handleLayerChange}
+        onChangeSatelliteStyle={handleSatelliteStyleChange}
         onToggleClouds={() => setShowClouds((v) => !v)}
         onToggleGrid={() => setShowGrid((v) => !v)}
         onToggleLabels={() => setShowLabels((v) => !v)}
         onToggleLeft={() => setLeftOpen((v) => !v)}
         onToggleRight={() => setRightOpen((v) => !v)}
         onRandomize={handleRandomize}
-        onExportPng={handleExportPng}
+        onExportPng={() => setExportOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -346,6 +385,7 @@ export function App() {
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}
+              satelliteStyle={prefs.satelliteStyle}
               projection={projection}
               showClouds={showClouds}
               showGrid={showGrid}
@@ -371,6 +411,7 @@ export function App() {
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}
+              satelliteStyle={prefs.satelliteStyle}
               showClouds={showClouds}
               textureQuality={prefs.textureQuality}
               orbitalPostProcess={prefs.orbitalPostProcess}
@@ -422,6 +463,21 @@ export function App() {
         prefs={prefs}
         onChange={handleUpdatePrefs}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <ExportModal
+        open={exportOpen}
+        defaultLayer={layer}
+        defaultSatelliteStyle={prefs.satelliteStyle}
+        defaultProjection={projection}
+        defaultClouds={showClouds}
+        defaultGrid={showGrid}
+        defaultLabels={showLabels}
+        defaultPostProcess={prefs.orbitalPostProcess}
+        textureQuality={prefs.textureQuality}
+        exporting={exporting}
+        onExport={handleExportConfirm}
+        onClose={() => setExportOpen(false)}
       />
     </div>
   );

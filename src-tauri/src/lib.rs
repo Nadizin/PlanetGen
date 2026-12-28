@@ -182,6 +182,48 @@ fn inspect_point(
     Ok(planet::inspect_point(grid, lat, lon))
 }
 
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.len() % 4 != 0 {
+        return Err("Base64 inválido".to_string());
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks(4) {
+        let a = val(chunk[0]).ok_or_else(|| "Caractere Base64 inválido".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "Caractere Base64 inválido".to_string())?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).ok_or_else(|| "Caractere Base64 inválido".to_string())?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).ok_or_else(|| "Caractere Base64 inválido".to_string())?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn save_binary_file_b64(file_path: String, data_b64: String) -> Result<String, String> {
+    let bytes = base64_decode(&data_b64)?;
+    std::fs::write(&file_path, bytes).map_err(|e| format!("Falha ao salvar imagem: {e}"))?;
+    Ok(file_path)
+}
+
 #[tauri::command]
 fn export_layer_png(
     state: State<'_, AppState>,
@@ -244,6 +286,7 @@ pub fn run() {
             get_region_tile_rgba,
             inspect_point,
             export_layer_png,
+            save_binary_file_b64,
             get_history,
         ])
         .run(tauri::generate_context!())

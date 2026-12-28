@@ -22,6 +22,7 @@ import {
   type ProjectionType,
   type ViewMode,
 } from '../lib/types';
+import type { SatelliteStyle } from '../lib/preferences';
 
 interface TopBarProps {
   stats: PlanetStats | null;
@@ -29,6 +30,7 @@ interface TopBarProps {
   viewMode: ViewMode;
   projection: ProjectionType;
   layer: MapLayer;
+  satelliteStyle: SatelliteStyle;
   showClouds: boolean;
   showGrid: boolean;
   showLabels: boolean;
@@ -38,6 +40,7 @@ interface TopBarProps {
   onChangeViewMode: (m: ViewMode) => void;
   onChangeProjection: (p: ProjectionType) => void;
   onChangeLayer: (l: MapLayer) => void;
+  onChangeSatelliteStyle: (s: SatelliteStyle) => void;
   onToggleClouds: () => void;
   onToggleGrid: () => void;
   onToggleLabels: () => void;
@@ -54,6 +57,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   viewMode,
   projection,
   layer,
+  satelliteStyle,
   showClouds,
   showGrid,
   showLabels,
@@ -63,6 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeViewMode,
   onChangeProjection,
   onChangeLayer,
+  onChangeSatelliteStyle,
   onToggleClouds,
   onToggleGrid,
   onToggleLabels,
@@ -174,8 +179,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onExportPng}
             disabled={!stats}
             className="p-1.5 rounded border border-[#2a313b] text-[#95a0ae] hover:text-[#e6ebf1] hover:bg-[#1c2128] transition-colors disabled:opacity-40"
-            title="Exportar camada atual em PNG"
-            aria-label="Exportar camada atual em PNG"
+            title="Exportar mapa (escolher opções, estilo e resolução)"
+            aria-label="Exportar mapa"
           >
             <Download className="w-4 h-4" />
           </button>
@@ -226,6 +231,37 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {layer === 'satellite' && (
+            <div
+              className="flex items-center bg-[#0f1215] border border-[#2a313b] rounded-sm p-0.5"
+              role="group"
+              aria-label="Estilo da camada Satélite"
+            >
+              <button
+                onClick={() => onChangeSatelliteStyle('realistic')}
+                className={`px-1.5 py-0.5 rounded-[2px] text-[11px] font-medium transition-colors ${
+                  satelliteStyle === 'realistic'
+                    ? 'bg-[#1c2128] text-[#e6ebf1] border border-[#4f8cc9]/60'
+                    : 'text-[#6c7785] hover:text-[#95a0ae] border border-transparent'
+                }`}
+                title="Novo Satélite com atlas PBR real na GPU"
+              >
+                PBR
+              </button>
+              <button
+                onClick={() => onChangeSatelliteStyle('classic')}
+                className={`px-1.5 py-0.5 rounded-[2px] text-[11px] font-medium transition-colors ${
+                  satelliteStyle === 'classic'
+                    ? 'bg-[#1c2128] text-[#e6ebf1] border border-[#4f8cc9]/60'
+                    : 'text-[#6c7785] hover:text-[#95a0ae] border border-transparent'
+                }`}
+                title="Satélite clássico (visualização anterior)"
+              >
+                Clássico
+              </button>
+            </div>
+          )}
+
           {viewMode === '2d' && (
             <select
               value={projection}

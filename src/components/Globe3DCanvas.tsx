@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Sun, Pause, Play, RotateCcw, Map as MapIcon, Wind, Grid } from 'lucide-react';
 import type { MapLayer, PlanetStats } from '../lib/types';
-import type { TextureQuality } from '../lib/preferences';
+import type { SatelliteStyle, TextureQuality } from '../lib/preferences';
 import { getLayerLegend } from '../lib/legends';
 import { createThreeGeoArrayTextures, loadGeoAtlasArrays } from '../lib/geoAtlas';
 import {
@@ -23,6 +23,7 @@ interface Globe3DCanvasProps {
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
+  satelliteStyle: SatelliteStyle;
   showClouds: boolean;
   textureQuality: TextureQuality;
   orbitalPostProcess: boolean;
@@ -293,6 +294,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
   texWidth,
   texHeight,
   layer,
+  satelliteStyle,
   showClouds,
   textureQuality,
   orbitalPostProcess,
@@ -721,7 +723,9 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const s = sceneRef.current;
     if (!s) return;
     const useReal =
-      layer === 'satellite' && Boolean(physARgba && physBRgba && normalmapRgba && atlasReady);
+      layer === 'satellite' &&
+      satelliteStyle === 'realistic' &&
+      Boolean(physARgba && physBRgba && normalmapRgba && atlasReady);
     const analytical =
       layer === 'infrared' || layer === 'tectonics' || layer === 'territories' || layer === 'atlas';
     const atmos = getAtmosphereVisual(stats?.planetClass, stats?.surfacePressureAtm);
@@ -775,6 +779,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     normalmapRgba,
     atlasReady,
     textureQuality,
+    satelliteStyle,
     orbitalPostProcess,
   ]);
 

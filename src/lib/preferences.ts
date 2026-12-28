@@ -1,10 +1,12 @@
 import type { ProjectionType } from './types';
 
 export type TextureQuality = 'balanced' | 'high';
+export type SatelliteStyle = 'realistic' | 'classic';
 
 export interface AppPreferences {
   autoApply: boolean;
   textureQuality: TextureQuality;
+  satelliteStyle: SatelliteStyle;
   orbitalPostProcess: boolean;
   defaultProjection: ProjectionType;
 }
@@ -14,6 +16,7 @@ const STORAGE_KEY = 'planetgen.prefs.v1';
 export const DEFAULT_PREFERENCES: AppPreferences = {
   autoApply: false,
   textureQuality: 'high',
+  satelliteStyle: 'realistic',
   orbitalPostProcess: true,
   defaultProjection: 'mollweide',
 };
@@ -30,6 +33,10 @@ export function loadPreferences(): AppPreferences {
         parsed.textureQuality === 'balanced' || parsed.textureQuality === 'high'
           ? parsed.textureQuality
           : DEFAULT_PREFERENCES.textureQuality,
+      satelliteStyle:
+        parsed.satelliteStyle === 'realistic' || parsed.satelliteStyle === 'classic'
+          ? parsed.satelliteStyle
+          : DEFAULT_PREFERENCES.satelliteStyle,
       orbitalPostProcess:
         typeof parsed.orbitalPostProcess === 'boolean'
           ? parsed.orbitalPostProcess

@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
-import type { AppPreferences, TextureQuality } from '../lib/preferences';
+import type { AppPreferences, SatelliteStyle, TextureQuality } from '../lib/preferences';
 import { PROJECTIONS, type ProjectionType } from '../lib/types';
 
 interface AppSettingsModalProps {
@@ -74,6 +74,38 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               className="mt-0.5 shrink-0 accent-[#4f8cc9]"
             />
           </label>
+
+          {/* Satellite Style */}
+          <div className="pt-3 border-t border-[#2a313b]">
+            <div className="font-medium text-[#e6ebf1] mb-1">Visual da camada Satélite</div>
+            <div className="text-[11px] text-[#95a0ae] mb-2 leading-snug">
+              Alterne entre o novo renderizador PBR com texturas reais e o visual clássico anterior.
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'realistic', label: 'Satélite PBR (Novo)', desc: 'Atlas CC0 e shader GPU' },
+                  { id: 'classic', label: 'Satélite Clássico (Antigo)', desc: 'Renderização anterior' },
+                ] as { id: SatelliteStyle; label: string; desc: string }[]
+              ).map((opt) => {
+                const active = prefs.satelliteStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => update('satelliteStyle', opt.id)}
+                    className={`text-left px-2.5 py-2 rounded-sm border transition-colors ${
+                      active
+                        ? 'bg-[#1c2128] border-[#4f8cc9] text-[#e6ebf1]'
+                        : 'bg-[#0f1215] border-[#2a313b] text-[#95a0ae] hover:text-[#e6ebf1]'
+                    }`}
+                  >
+                    <div className="font-medium">{opt.label}</div>
+                    <div className="text-[10px] text-[#6c7785] mt-0.5">{opt.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Texture / GPU Quality */}
           <div className="pt-3 border-t border-[#2a313b]">

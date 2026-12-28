@@ -16,7 +16,7 @@ import {
   PLANET_SURFACE_GLSL,
   planetClassToInt,
 } from '../lib/planetSurfaceShader';
-import type { TextureQuality } from '../lib/preferences';
+import type { SatelliteStyle, TextureQuality } from '../lib/preferences';
 
 interface Map2DCanvasProps {
   layerRgba: Uint8Array | null;
@@ -29,6 +29,7 @@ interface Map2DCanvasProps {
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
+  satelliteStyle: SatelliteStyle;
   projection: ProjectionType;
   showClouds: boolean;
   showGrid: boolean;
@@ -349,6 +350,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   texWidth,
   texHeight,
   layer,
+  satelliteStyle,
   projection,
   showClouds,
   showGrid,
@@ -522,6 +524,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
 
     const hasRealSat =
       layer === 'satellite' &&
+      satelliteStyle === 'realistic' &&
       Boolean(physARgba && physBRgba && normalmapRgba && state.geoAlbedoTex && state.geoPbrTex);
 
     if (state.geoAlbedoTex && state.geoPbrTex) {
@@ -545,7 +548,9 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
 
     const detailStrength =
       layer === 'satellite'
-        ? 0.0
+        ? satelliteStyle === 'classic'
+          ? 1.0
+          : 0.0
         : layer === 'elevation'
           ? 0.65
           : layer === 'biomes'
@@ -835,6 +840,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     physBRgba,
     normalmapRgba,
     textureQuality,
+    satelliteStyle,
     orbitalPostProcess,
     atlasReady,
   ]);
@@ -1096,7 +1102,9 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     if (!stats || !layerRgba) return;
 
     const realSatActive =
-      layer === 'satellite' && Boolean(physARgba && physBRgba && normalmapRgba && atlasReady);
+      layer === 'satellite' &&
+      satelliteStyle === 'realistic' &&
+      Boolean(physARgba && physBRgba && normalmapRgba && atlasReady);
     if (realSatActive) {
       if (tileStateRef.current.active) {
         tileStateRef.current.active = false;
@@ -1232,6 +1240,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     normalmapRgba,
     atlasReady,
     textureQuality,
+    satelliteStyle,
     screenToNorm,
     renderFrame,
   ]);
