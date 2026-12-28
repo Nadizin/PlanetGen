@@ -74,11 +74,16 @@ export const PointInspectorHud: React.FC<PointInspectorHudProps> = ({
         </div>
       </div>
 
-      {(data.territoryName || data.volcanism > 0.35 || data.riverFlow > 0.56) && (
+      {(data.territoryName || data.hotspotName || data.volcanism > 0.35 || data.riverFlow > 0.56) && (
         <div className="mt-1.5 pt-1.5 border-t border-[#2a313b] flex flex-wrap gap-1.5 text-[10px]">
           {data.territoryName && (
             <span className="px-1.5 py-0.5 rounded-sm bg-[#1c2128] border border-[#2a313b] text-[#e6ebf1] truncate max-w-full">
               {data.territoryName}
+            </span>
+          )}
+          {data.hotspotName && (
+            <span className="px-1.5 py-0.5 rounded-sm bg-[#c78d46]/20 border border-[#c78d46]/50 text-[#f2c88b] truncate max-w-full">
+              Hotspot: {data.hotspotName}
             </span>
           )}
           {data.volcanism > 0.35 && (

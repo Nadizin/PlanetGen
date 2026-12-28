@@ -197,6 +197,8 @@ fn realistic_surface_rgb(
     elev: f32,
     temp: f32,
     moist: f32,
+    cont: f32,
+    near_land: f32,
     slope: f32,
     river: f32,
     erosion: f32,
@@ -307,8 +309,8 @@ fn realistic_surface_rgb(
         let sea_tex = 1.0 + grain * 0.045 + (rock_strata - 0.5) * 0.04 * (1.0 - t3);
         water = [water[0] * sea_tex, water[1] * sea_tex, water[2] * sea_tex];
 
-        // Polar sea ice (DESCENDING smoothstep: 1 when temp <= -7°C, 0 when temp >= -1.8°C)
-        let sea_ice_t = smoothstep(-1.8, -7.0, temp + grain * 1.6);
+        // Polar sea ice & Antarctic-style coastal shelves (open ocean resists freezing)
+        let sea_ice_t = super::climate::sea_ice_factor(temp, cont, near_land, grain);
         if sea_ice_t > 0.01 {
             let floe_fracture = smoothstep(0.10, 0.0, w_edge);
             let ice = lerp_rgb_f([196.0, 214.0, 226.0], [228.0, 236.0, 242.0], (0.5 + grain * 0.35).clamp(0.0, 1.0));
@@ -394,12 +396,18 @@ fn realistic_surface_rgb(
     land = lerp_rgb_f(land, bedrock, rock_mix);
 
     // Polar caps & irregular alpine snowline (DESCENDING smoothstep on temperature!)
-    let snow_by_temp = smoothstep(-3.0, -12.5, temp + grain * 2.5);
+    let snow_by_temp = smoothstep(-2.5, -10.5, temp + grain * 2.2);
     let snow_by_alt = smoothstep(3350.0, 4650.0, elev + grain * 360.0 - slope * 520.0);
     // Snow gathers slightly in valleys, sheds off sheer vertical cliffs
     let snow_t = (snow_by_temp.max(snow_by_alt * (1.0 - slope_rock * 0.32))).clamp(0.0, 1.0);
     let snow_col = lerp_rgb_f([210.0, 220.0, 230.0], [238.0, 242.0, 246.0], (0.5 + grain * 0.3).clamp(0.0, 1.0));
     land = lerp_rgb_f(land, snow_col, snow_t);
+
+    // Subtle dark volcanic basalt/ash tint on active hotspot peaks & calderas
+    if volc > 0.58 && elev > 0.0 && snow_t < 0.5 {
+        let vt = smoothstep(0.58, 0.92, volc);
+        land = lerp_rgb_f(land, [62.0, 56.0, 54.0], vt * 0.55);
+    }
 
     // Alluvial greening in eroded valleys + riparian corridors + anti-aliased rivers
     if has_water && snow_t < 0.65 {
@@ -489,8 +497,9 @@ fn micro_elevation(grid: &PlanetGrid, u: f32, v: f32, p: [f32; 3], zoom: f32) ->
     } else {
         0.0
     };
-    let coast_damp = smoothstep(0.0, 1100.0, base.abs()) * 0.72 + 0.28;
-    base + (n1 + n2 * 0.55) * (195.0 * (0.45 + amp * 0.55) * coast_damp)
+    let plain_damp = smoothstep(250.0, 2100.0, base).max(0.16);
+    let coast_damp = smoothstep(0.0, 900.0, base.abs()) * 0.72 + 0.28;
+    base + (n1 + n2 * 0.45) * (155.0 * (0.45 + amp * 0.55) * coast_damp * plain_damp)
 }
 
 fn sample_territory_smooth(
@@ -650,6 +659,8 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                 let elev = grid.elevation_m[idx];
                 let temp = grid.temperature_c[idx];
                 let moist = grid.moisture[idx];
+                let cont = grid.continentality[idx];
+                let near_land = grid.coastal_shelf[idx];
                 let bio = grid.biome_id[idx];
                 let river = grid.river_flow[idx];
                 let er = grid.erosion[idx];
@@ -658,7 +669,7 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
 
                 let dx_m = grid.elevation_m[y * w + xp] - grid.elevation_m[y * w + xm];
                 let dy_m = grid.elevation_m[yp * w + x] - grid.elevation_m[ym * w + x];
-                let (shade, slope, tint) = swiss_shade(dx_m, dy_m, 1250.0, 1.95, er);
+                let (shade, slope, tint) = swiss_shade(dx_m, dy_m, 1480.0, 1.68, er);
 
                 let rgb: [u8; 3] = match layer {
                     MapLayer::Satellite => {
@@ -667,6 +678,8 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                             elev,
                             temp,
                             moist,
+                            cont,
+                            near_land,
                             slope,
                             river,
                             er,
@@ -675,7 +688,9 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                             seed,
                             false,
                         );
-                        let is_open_water = elev < -8.0 && has_water && temp > -2.5;
+                        let is_open_water = elev < -8.0
+                            && has_water
+                            && super::climate::sea_ice_factor(temp, cont, near_land, 0.0) < 0.35;
                         let bm = 1.0 + micro_bump * 0.42;
                         let sh = if is_open_water {
                             let s = (0.86 + 0.14 * shade) * bm;
@@ -812,8 +827,9 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                     MapLayer::Atlas => {
                         if elev < 0.0 && has_water {
                             let mut col = atlas_ocean_color(elev);
-                            if temp < -5.5 {
-                                col = lerp_rgb(col, [232, 240, 246], smoothstep(-3.0, -9.0, temp) * 0.75);
+                            let si = super::climate::sea_ice_factor(temp, cont, near_land, 0.0);
+                            if si > 0.02 {
+                                col = lerp_rgb(col, [232, 240, 246], si * 0.80);
                             }
                             col
                         } else {
@@ -890,7 +906,7 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
     let lat_span = (req.lat_max - req.lat_min).max(0.5);
     let du = (lon_span / 360.0) / (tw as f32);
     let dv = (lat_span / 180.0) / (th as f32);
-    let span_m = (1250.0 / (zoom * 0.45).max(1.0)).max(190.0);
+    let span_m = (1480.0 / (zoom * 0.45).max(1.0)).max(240.0);
 
     let rows: Vec<Vec<u8>> = (0..th)
         .into_par_iter()
@@ -913,10 +929,12 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                 let elev_ym = micro_elevation(grid, u, (v - dv).clamp(0.0, 1.0), lat_lon_to_vec3((lat + dv * 180.0).clamp(-89.98, 89.98), lon), zoom);
 
                 let er = sample_bilinear(&grid.erosion, gw, gh, u, v);
-                let (shade, slope, tint) = swiss_shade(elev_xp - elev_xm, elev_yp - elev_ym, span_m, 1.75, er);
+                let (shade, slope, tint) = swiss_shade(elev_xp - elev_xm, elev_yp - elev_ym, span_m, 1.55, er);
 
                 let temp = sample_bilinear(&grid.temperature_c, gw, gh, u, v);
                 let moist = sample_bilinear(&grid.moisture, gw, gh, u, v);
+                let cont = sample_bilinear(&grid.continentality, gw, gh, u, v);
+                let near_land = sample_bilinear(&grid.coastal_shelf, gw, gh, u, v);
                 let river = sample_bilinear(&grid.river_flow, gw, gh, u, v);
                 let volc = sample_bilinear(&grid.volcanism, gw, gh, u, v);
                 let stress = sample_bilinear(&grid.tectonic_stress, gw, gh, u, v);
@@ -928,6 +946,8 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                             elev,
                             temp,
                             moist,
+                            cont,
+                            near_land,
                             slope,
                             river,
                             er,
@@ -937,7 +957,10 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                             true,
                         );
                         let bm = 1.0 + micro_bump * 0.5;
-                        let sh = if elev < -10.0 && has_water && temp > -2.5 {
+                        let sh = if elev < -10.0
+                            && has_water
+                            && super::climate::sea_ice_factor(temp, cont, near_land, 0.0) < 0.35
+                        {
                             let s = (0.86 + 0.14 * shade) * bm;
                             [s, s, s]
                         } else {
@@ -1062,8 +1085,9 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                     MapLayer::Atlas => {
                         if has_water && elev < -12.0 {
                             let mut col = atlas_ocean_color(elev);
-                            if temp < -5.5 {
-                                col = lerp_rgb(col, [232, 240, 246], smoothstep(-3.0, -9.0, temp) * 0.75);
+                            let si = super::climate::sea_ice_factor(temp, cont, near_land, 0.0);
+                            if si > 0.02 {
+                                col = lerp_rgb(col, [232, 240, 246], si * 0.80);
                             }
                             col
                         } else {

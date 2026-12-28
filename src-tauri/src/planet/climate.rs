@@ -6,6 +6,8 @@ use super::types::*;
 pub struct ClimateOutput {
     pub temperature_c: Vec<f32>,
     pub moisture: Vec<f32>,
+    pub continentality: Vec<f32>,
+    pub coastal_shelf: Vec<f32>,
     pub biome_id: Vec<u8>,
     pub river_flow: Vec<f32>,
     pub cloud_density: Vec<f32>,
@@ -361,12 +363,76 @@ pub fn compute_esi(radius_e: f32, density_e: f32, esc_vel_e: f32, temp_k: f32) -
     esi.clamp(0.0, 1.0)
 }
 
+fn blur_field(src: &[f32], w: usize, h: usize, radius: usize, passes: usize) -> Vec<f32> {
+    let mut out = src.to_vec();
+    let mut tmp = vec![0.0f32; w * h];
+    for _ in 0..passes {
+        // Vertical clamp blur
+        tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let y0 = y.saturating_sub(radius);
+            let y1 = (y + radius).min(h - 1);
+            let inv = 1.0 / ((y1 - y0 + 1) as f32);
+            for x in 0..w {
+                let mut sum = 0.0f32;
+                for yy in y0..=y1 {
+                    sum += out[yy * w + x];
+                }
+                row[x] = sum * inv;
+            }
+        });
+        // Horizontal wrap blur
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let base = y * w;
+            let inv = 1.0 / ((radius * 2 + 1) as f32);
+            for x in 0..w {
+                let mut sum = 0.0f32;
+                for dx in -(radius as isize)..=(radius as isize) {
+                    let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
+                    sum += tmp[base + nx];
+                }
+                row[x] = sum * inv;
+            }
+        });
+    }
+    out
+}
+
+/// Computes regional land fraction (`continentality`) and local shoreline shelter (`coastal_shelf`).
+fn compute_land_proximity(width: u32, height: u32, elevation_m: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let w = width as usize;
+    let h = height as usize;
+    let land: Vec<f32> = elevation_m
+        .iter()
+        .map(|&e| if e > 0.0 { 1.0 } else { 0.0 })
+        .collect();
+    let continentality = blur_field(&land, w, h, (h / 13).clamp(8, 36), 2);
+    let coastal_shelf = blur_field(&land, w, h, (h / 46).clamp(3, 10), 2);
+    (continentality, coastal_shelf)
+}
+
+/// Shared sea-ice formation factor (0..1).
+/// Open polar oceans resist freezing thanks to thermal inertia and warm currents;
+/// land-enclosed polar basins (Arctic) and sheltered bays bordering frozen continents (Ross/Weddell)
+/// form coastal ice shelves and pack ice at much milder sub-zero temperatures.
+#[inline]
+pub fn sea_ice_factor(temp_c: f32, cont: f32, near_land: f32, grain: f32) -> f32 {
+    let shelter = (cont * 0.85 + near_land * 0.65).clamp(0.0, 1.0);
+    let s = ((shelter - 0.18) / 0.42).clamp(0.0, 1.0);
+    let s = s * s * (3.0 - 2.0 * s);
+    let warm_edge = -8.5 + s * 6.3; // -8.5°C open ocean -> -2.2°C sheltered basin/shelf
+    let cold_edge = warm_edge - 5.2;
+    let t = ((temp_c + grain * 1.4 - warm_edge) / (cold_edge - warm_edge)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn classify_biome(
     planet_class: PlanetClass,
     elev: f32,
     temp_c: f32,
     moisture: f32,
     volcanism: f32,
+    cont: f32,
+    near_land: f32,
 ) -> u8 {
     match planet_class {
         PlanetClass::Barren => {
@@ -411,7 +477,7 @@ fn classify_biome(
         }
         PlanetClass::Arid => {
             if elev < 0.0 {
-                if temp_c < -2.0 {
+                if sea_ice_factor(temp_c, cont, near_land, 0.0) > 0.52 {
                     BIOME_SEA_ICE
                 } else if elev > -500.0 {
                     BIOME_COASTAL_SHELF
@@ -435,7 +501,7 @@ fn classify_biome(
         // Habitable / Terraformed worlds
         _ => {
             if elev < 0.0 {
-                if temp_c < -2.2 {
+                if sea_ice_factor(temp_c, cont, near_land, 0.0) > 0.52 {
                     BIOME_SEA_ICE
                 } else if elev > -320.0 {
                     BIOME_COASTAL_SHELF
@@ -444,7 +510,7 @@ fn classify_biome(
                 } else {
                     BIOME_DEEP_OCEAN
                 }
-            } else if temp_c < -11.0 {
+            } else if temp_c < -9.0 {
                 BIOME_POLAR_ICE
             } else if elev > 4200.0 || (elev > 2900.0 && temp_c < 0.0) {
                 BIOME_SNOW_PEAKS
@@ -860,17 +926,29 @@ pub fn simulate_climate(
     let temp_noise_seed = seed ^ 0x3344_5566_7788_1122;
     let cloud_seed = seed ^ 0xaaaa_5555_1234_9876;
 
+    // Land-proximity fields for realistic polar maritime moderation and Antarctic-style glaciation
+    let (continentality, coastal_shelf) = compute_land_proximity(width, height, elevation_m);
+    let apply_polar_maritime = has_effective_atmos
+        && planet_class.has_liquid_water()
+        && !matches!(
+            planet_class,
+            PlanetClass::Frozen | PlanetClass::Volcanic | PlanetClass::Toxic
+        );
+
     // Temperature field
     let temp_rows: Vec<Vec<f32>> = (0..height)
         .into_par_iter()
         .map(|y| {
             let v = (y as f32 + 0.5) / (height as f32);
             let lat = 90.0 - v * 180.0;
+            let abs_lat = lat.abs();
             let lat_rad = lat.to_radians();
             // cos^1.22 curve yields warm tropics, temperate mid-lats, icy poles.
             // Spherical area-weighted mean of cos^1.22(lat) is ~0.735.
             let insolation = lat_rad.cos().max(0.0).powf(1.22);
             let base_lat_temp = eq_temp_c + (insolation - 0.735) * lat_span;
+            let polar_w = ((abs_lat - 42.0) / 36.0).clamp(0.0, 1.0);
+            let high_polar_w = ((abs_lat - 56.0) / 26.0).clamp(0.0, 1.0);
 
             let mut row = Vec::with_capacity(width as usize);
             let row_offset = (y as usize) * (width as usize);
@@ -881,6 +959,8 @@ pub fn simulate_climate(
                 let idx = row_offset + x as usize;
                 let elev = elevation_m[idx];
                 let volc = volcanism[idx];
+                let cont = continentality[idx];
+                let near = coastal_shelf[idx];
 
                 // Altitude lapse rate (~6.5 °C per km on terrestrial worlds, weaker on airless)
                 let lapse = if has_effective_atmos { 6.5 } else { 1.5 };
@@ -890,7 +970,7 @@ pub fn simulate_climate(
                 let anomaly = fbm3(p, temp_noise_seed, 3, 2.8, 2.0, 0.5)
                     * if elev < 0.0 { 5.5 } else { 9.0 };
 
-                // Geothermal heat spikes near active volcanoes / lava seas
+                // Geothermal heat spikes near active volcanoes / hotspots / lava seas
                 let geo_heat = match planet_class {
                     PlanetClass::Volcanic => {
                         let lava_bonus = if elev < 0.0 { 480.0 } else { 0.0 };
@@ -898,15 +978,36 @@ pub fn simulate_climate(
                     }
                     PlanetClass::Toxic => volc * 60.0,
                     _ => {
-                        if volc > 0.55 {
-                            (volc - 0.55) * 48.0
+                        if volc > 0.50 {
+                            (volc - 0.50) * 65.0
                         } else {
                             0.0
                         }
                     }
                 };
 
-                row.push(base_lat_temp - alt_cool + anomaly + geo_heat);
+                let mut temp_val = base_lat_temp - alt_cool + anomaly + geo_heat;
+
+                // Real polar maritime / continental thermal physics:
+                // - Open high-latitude oceans receive warm poleward gyre transport and resist freezing.
+                // - Broad polar continents lose heat quickly (Antarctic isolation + ice-albedo feedback).
+                if apply_polar_maritime && polar_w > 0.0 {
+                    let gyre = fbm3(p, temp_noise_seed ^ 0x51a7_9901, 2, 2.1, 2.0, 0.5);
+                    if elev < 0.0 {
+                        let openness = (1.0 - cont * 1.35).clamp(0.0, 1.0);
+                        let ocean_warmth = polar_w * openness * (10.5 + gyre * 5.0);
+                        let shelf_chill = high_polar_w * near * 4.5;
+                        temp_val += ocean_warmth - shelf_chill;
+                    } else {
+                        temp_val -= high_polar_w * (3.5 + cont * 11.5);
+                        if temp_val < -1.5 && abs_lat > 54.0 {
+                            let excess = (-1.5 - temp_val).clamp(0.0, 12.0);
+                            temp_val -= excess * 0.40 * (0.35 + 0.65 * cont);
+                        }
+                    }
+                }
+
+                row.push(temp_val);
             }
             row
         })
@@ -947,6 +1048,8 @@ pub fn simulate_climate(
                     temperature_c[idx],
                     moisture[idx],
                     volcanism[idx],
+                    continentality[idx],
+                    coastal_shelf[idx],
                 );
                 b_row.push(b);
 
@@ -1000,6 +1103,8 @@ pub fn simulate_climate(
     ClimateOutput {
         temperature_c,
         moisture,
+        continentality,
+        coastal_shelf,
         biome_id,
         river_flow,
         cloud_density,

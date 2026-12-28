@@ -74,6 +74,16 @@ export interface StarInfo {
   inHabitableZone: boolean;
 }
 
+export interface HotspotInfo {
+  id: number;
+  name: string;
+  lat: number;
+  lon: number;
+  isOceanic: boolean;
+  intensity: number;
+  chainLength: number;
+}
+
 export interface GenerationConfig {
   seed: number;
   preset: PlanetPreset;
@@ -81,6 +91,7 @@ export interface GenerationConfig {
   seaLevelOffset: number;
   temperatureOffsetC: number;
   tectonicPlates: number;
+  hotspotCount: number;
   roughness: number;
   moistureMultiplier: number;
   territoryCount: number;
@@ -175,6 +186,7 @@ export interface PlanetStats {
   biomeBreakdown: BiomeShare[];
   territories: TerritoryInfo[];
   cities: CityInfo[];
+  hotspots: HotspotInfo[];
   star: StarInfo;
 }
 
@@ -197,6 +209,7 @@ export interface PointInspection {
   volcanism: number;
   territoryId: number;
   territoryName: string | null;
+  hotspotName: string | null;
   riverFlow: number;
 }
 
@@ -262,6 +275,7 @@ export const DEFAULT_CONFIG: GenerationConfig = {
   seaLevelOffset: 0,
   temperatureOffsetC: 0,
   tectonicPlates: 14,
+  hotspotCount: 8,
   roughness: 1.0,
   moistureMultiplier: 1.0,
   territoryCount: 12,
@@ -334,6 +348,7 @@ export function makeEarthPresetConfig(seed: number, base?: GenerationConfig): Ge
     seaLevelOffset: 0,
     temperatureOffsetC: 0,
     tectonicPlates: 15,
+    hotspotCount: 8,
     roughness: 1.0,
     moistureMultiplier: 1.0,
     customPhysics: { ...EARTH_PHYSICS },

@@ -619,6 +619,47 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
       }
     }
 
+    // 3b. Active Volcanic Hotspot Markers on Tectonics & Infrared layers
+    if (
+      (layer === 'tectonics' || layer === 'infrared') &&
+      stats &&
+      stats.hotspots &&
+      stats.hotspots.length > 0
+    ) {
+      const wrapOffsets =
+        projection === 'equirectangular' || projection === 'mercator' ? [-2, 0, 2] : [0];
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      for (const hs of stats.hotspots) {
+        const n = forwardProject(hs.lat, hs.lon, projection);
+        if (!n) continue;
+        for (const ox of wrapOffsets) {
+          const s = normToScreen(n.nx + ox, n.ny, cssW, cssH, v);
+          if (s.x < -12 || s.x > cssW + 12 || s.y < -12 || s.y > cssH + 12) continue;
+
+          ctx.fillStyle = '#f59e0b';
+          ctx.strokeStyle = '#0f1215';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y - 5.2);
+          ctx.lineTo(s.x + 4.8, s.y + 3.8);
+          ctx.lineTo(s.x - 4.8, s.y + 3.8);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          if (showLabels) {
+            ctx.font = '600 10px system-ui, -apple-system, sans-serif';
+            ctx.lineWidth = 2.6;
+            ctx.strokeStyle = 'rgba(15, 18, 21, 0.88)';
+            ctx.strokeText(hs.name, s.x + 7, s.y);
+            ctx.fillStyle = '#fde68a';
+            ctx.fillText(hs.name, s.x + 7, s.y);
+          }
+        }
+      }
+    }
+
     // 4. Hover / Pinned Coordinate Markers
     const drawMarker = (coord: { lat: number; lon: number }, pinned: boolean) => {
       const n = forwardProject(coord.lat, coord.lon, projection);

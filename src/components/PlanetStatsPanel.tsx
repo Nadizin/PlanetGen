@@ -290,6 +290,10 @@ export const PlanetStatsPanel: React.FC<PlanetStatsPanelProps> = ({
                 <span>Pico +{(stats.highestPeakM / 1000).toFixed(2)} km</span>
                 <span>Fossa {(stats.deepestTrenchM / 1000).toFixed(2)} km</span>
               </div>
+              <div className="flex justify-between text-[11px] text-[#95a0ae] font-mono-data pt-0.5 border-t border-[#2a313b]">
+                <span>Placas: {stats.plateCount}</span>
+                <span>Hotspots: {stats.hotspots?.length ?? 0}</span>
+              </div>
             </div>
           </section>
 

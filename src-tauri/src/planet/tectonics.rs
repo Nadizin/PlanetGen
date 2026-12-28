@@ -3,16 +3,208 @@ use rayon::prelude::*;
 use super::noise::{
     cross3, domain_warped_fbm3, dot3, fbm3, lat_lon_to_vec3, normalize3, ridged_fbm3, sub3, Rng,
 };
-use super::types::{PlanetClass, PlateMeta};
+use super::types::{HotspotInfo, PlanetClass, PlateMeta};
 
 pub struct TectonicOutput {
     pub plates: Vec<PlateMeta>,
+    pub hotspots: Vec<HotspotInfo>,
     pub elevation_m: Vec<f32>,
     pub erosion: Vec<f32>,
     pub plate_id: Vec<u16>,
     pub tectonic_stress: Vec<f32>,
     pub volcanism: Vec<f32>,
     pub sea_level_m: f32,
+}
+
+struct HotspotEdifice {
+    center: [f32; 3],
+    radius: f32,
+    height_m: f32,
+    volcanism: f32,
+    is_head: bool,
+    cos_cutoff: f32,
+}
+
+#[inline]
+fn smoothstep_local(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 2-stage warped weighted Voronoi lookup shared between grid generation and mantle-plume placement.
+fn find_plate_at(p: [f32; 3], plates: &[PlateMeta], warp_seed: u64) -> (usize, usize, f32) {
+    // Stage 1: sweeping macro arcuate curvature (trenches & continental arcs)
+    let w1x = fbm3(p, warp_seed, 3, 1.65, 2.05, 0.5) * 0.25;
+    let w1y = fbm3(p, warp_seed ^ 0x2222, 3, 1.65, 2.05, 0.5) * 0.25;
+    let w1z = fbm3(p, warp_seed ^ 0x4444, 3, 1.65, 2.05, 0.5) * 0.25;
+    let p_arc = normalize3([p[0] + w1x, p[1] + w1y, p[2] + w1z]);
+
+    // Stage 2: meso stepped fracture & transform-fault shear offsets
+    let w2x = fbm3(p_arc, warp_seed ^ 0x6611, 3, 5.4, 2.1, 0.5) * 0.075;
+    let w2y = fbm3(p_arc, warp_seed ^ 0x7722, 3, 5.4, 2.1, 0.5) * 0.075;
+    let w2z = fbm3(p_arc, warp_seed ^ 0x8833, 3, 5.4, 2.1, 0.5) * 0.075;
+    let pw = normalize3([p_arc[0] + w2x, p_arc[1] + w2y, p_arc[2] + w2z]);
+
+    let mut best_i = 0usize;
+    let mut best_eff = f32::INFINITY;
+    let mut second_i = 0usize;
+    let mut second_eff = f32::INFINITY;
+
+    for (i, pl) in plates.iter().enumerate() {
+        let ang = dot3(pw, pl.center).clamp(-1.0, 1.0).acos();
+        let eff = ang - pl.weight;
+        if eff < best_eff {
+            second_eff = best_eff;
+            second_i = best_i;
+            best_eff = eff;
+            best_i = i;
+        } else if eff < second_eff {
+            second_eff = eff;
+            second_i = i;
+        }
+    }
+
+    (best_i, second_i, (second_eff - best_eff).max(0.0))
+}
+
+fn generate_hotspot_name(rng: &mut Rng, existing: &[HotspotInfo]) -> String {
+    const ROOTS: &[&str] = &[
+        "Kila", "Pele", "Vestra", "Thar", "Orea", "Nera", "Calda", "Surt",
+        "Erebus", "Tamu", "Azor", "Mauna", "Hekla", "Etna", "Bora", "Vula",
+        "Krak", "Toba", "Sama", "Laki", "Fogo", "Toro", "Mora", "Aira",
+    ];
+    const SUFFIXES: &[&str] = &[
+        "", "ia", "on", "is", "os", "ar", "en", "a",
+    ];
+    for _ in 0..24 {
+        let root = ROOTS[rng.range_usize(0, ROOTS.len())];
+        let suf = SUFFIXES[rng.range_usize(0, SUFFIXES.len())];
+        let cand = if suf.is_empty() || root.len() >= 6 {
+            root.to_string()
+        } else {
+            format!("{}{}", root, suf)
+        };
+        if !existing.iter().any(|h| h.name == cand) {
+            return cand;
+        }
+    }
+    let root = ROOTS[rng.range_usize(0, ROOTS.len())];
+    format!("{} {}", root, existing.len() + 1)
+}
+
+fn generate_hotspots(
+    rng: &mut Rng,
+    count: usize,
+    plates: &[PlateMeta],
+    planet_class: PlanetClass,
+    warp_seed: u64,
+) -> (Vec<HotspotInfo>, Vec<HotspotEdifice>) {
+    let effective = count.min(20);
+    if effective == 0 || planet_class == PlanetClass::Barren || plates.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut heads: Vec<[f32; 3]> = Vec::with_capacity(effective);
+    for _ in 0..effective {
+        let mut chosen = rng.random_unit_vec3();
+        for attempt in 0..80 {
+            let cand = rng.random_unit_vec3();
+            let ok = heads
+                .iter()
+                .all(|h| dot3(*h, cand).clamp(-1.0, 1.0).acos() >= 0.30);
+            if ok || attempt == 79 {
+                chosen = cand;
+                break;
+            }
+        }
+        heads.push(chosen);
+    }
+
+    let mut infos = Vec::with_capacity(effective);
+    let mut edifices = Vec::new();
+    let volc_scale = if planet_class == PlanetClass::Volcanic { 1.25 } else { 1.0 };
+
+    for (idx, head_pos) in heads.into_iter().enumerate() {
+        let (plate_idx, _, _) = find_plate_at(head_pos, plates, warp_seed);
+        let pl = &plates[plate_idx];
+        let is_oceanic = !pl.is_continental;
+
+        let mut dir_fallback = cross3(pl.euler_pole, head_pos);
+        let mag = dot3(dir_fallback, dir_fallback).sqrt();
+        if mag < 1e-4 {
+            let rand_v = rng.random_unit_vec3();
+            dir_fallback = normalize3(cross3(rand_v, head_pos));
+        } else {
+            dir_fallback = [dir_fallback[0] / mag, dir_fallback[1] / mag, dir_fallback[2] / mag];
+        }
+
+        let chain_length = rng.range_usize(4, 9) as u8;
+        let intensity = (rng.range_f32(0.68, 1.0) * volc_scale).clamp(0.4, 1.0);
+        let base_r = if is_oceanic {
+            rng.range_f32(0.020, 0.032)
+        } else {
+            rng.range_f32(0.028, 0.044)
+        };
+        let head_h = if is_oceanic {
+            rng.range_f32(4100.0, 5600.0) * intensity
+        } else {
+            rng.range_f32(1450.0, 2550.0) * intensity
+        };
+        let step_rad = rng.range_f32(0.032, 0.048);
+
+        let mut pos = head_pos;
+        for k in 0..chain_length {
+            let decay = 0.72f32.powi(k as i32);
+            let radius = base_r * 0.86f32.powi(k as i32).max(0.45);
+            let height_m = head_h * decay;
+            let volcanism = if k == 0 {
+                (0.84 + 0.16 * intensity).min(1.0)
+            } else {
+                (0.48 * 0.42f32.powi((k - 1) as i32)).clamp(0.0, 0.6)
+            };
+
+            edifices.push(HotspotEdifice {
+                center: pos,
+                radius,
+                height_m,
+                volcanism,
+                is_head: k == 0,
+                cos_cutoff: (radius * 2.75).cos(),
+            });
+
+            // Advance along plate's rigid-body motion vector so older volcanoes trail downstream
+            let local_v = cross3(pl.euler_pole, pos);
+            let lv_mag = dot3(local_v, local_v).sqrt();
+            let step_dir = if lv_mag >= 1e-4 {
+                [local_v[0] / lv_mag, local_v[1] / lv_mag, local_v[2] / lv_mag]
+            } else {
+                dir_fallback
+            };
+            let jitter = rng.range_f32(0.85, 1.18);
+            let d = step_rad * jitter;
+            pos = normalize3([
+                pos[0] + step_dir[0] * d,
+                pos[1] + step_dir[1] * d,
+                pos[2] + step_dir[2] * d,
+            ]);
+        }
+
+        let lat = head_pos[1].clamp(-1.0, 1.0).asin().to_degrees();
+        let lon = head_pos[2].atan2(head_pos[0]).to_degrees();
+        let name = generate_hotspot_name(rng, &infos);
+
+        infos.push(HotspotInfo {
+            id: (idx + 1) as u16,
+            name,
+            lat,
+            lon,
+            is_oceanic,
+            intensity,
+            chain_length,
+        });
+    }
+
+    (infos, edifices)
 }
 
 struct Crater {
@@ -191,6 +383,7 @@ pub fn simulate_tectonics(
     height: u32,
     planet_class: PlanetClass,
     plate_count: u32,
+    hotspot_count: u32,
     roughness: f32,
     sea_level_offset: f32,
 ) -> TectonicOutput {
@@ -204,6 +397,8 @@ pub fn simulate_tectonics(
     let ridge_seed = seed ^ 0x55ee_ff66_7788_9900;
     let detail_seed = seed ^ 0xdead_beef_cafe_babe;
     let volcanic_seed = seed ^ 0x0f0f_a5a5_5a5a_f0f0;
+    let (hotspots, edifices) =
+        generate_hotspots(&mut rng, hotspot_count as usize, &plates, planet_class, warp_seed);
 
     let rows: Vec<(Vec<f32>, Vec<u16>, Vec<f32>, Vec<f32>)> = (0..height)
         .into_par_iter()
@@ -221,40 +416,7 @@ pub fn simulate_tectonics(
                 let lon = u * 360.0 - 180.0;
                 let p = lat_lon_to_vec3(lat, lon);
 
-                // 2-stage geological boundary warping:
-                // Stage 1: sweeping macro arcuate curvature (trenches & continental arcs)
-                let w1x = fbm3(p, warp_seed, 3, 1.65, 2.05, 0.5) * 0.25;
-                let w1y = fbm3(p, warp_seed ^ 0x2222, 3, 1.65, 2.05, 0.5) * 0.25;
-                let w1z = fbm3(p, warp_seed ^ 0x4444, 3, 1.65, 2.05, 0.5) * 0.25;
-                let p_arc = normalize3([p[0] + w1x, p[1] + w1y, p[2] + w1z]);
-
-                // Stage 2: meso stepped fracture & transform-fault shear offsets
-                let w2x = fbm3(p_arc, warp_seed ^ 0x6611, 3, 5.4, 2.1, 0.5) * 0.075;
-                let w2y = fbm3(p_arc, warp_seed ^ 0x7722, 3, 5.4, 2.1, 0.5) * 0.075;
-                let w2z = fbm3(p_arc, warp_seed ^ 0x8833, 3, 5.4, 2.1, 0.5) * 0.075;
-                let pw = normalize3([p_arc[0] + w2x, p_arc[1] + w2y, p_arc[2] + w2z]);
-
-                // Weighted spherical Voronoi for hierarchical major/medium/microplate sizes
-                let mut best_i = 0usize;
-                let mut best_eff = f32::INFINITY;
-                let mut second_i = 0usize;
-                let mut second_eff = f32::INFINITY;
-
-                for (i, pl) in plates.iter().enumerate() {
-                    let ang = dot3(pw, pl.center).clamp(-1.0, 1.0).acos();
-                    let eff = ang - pl.weight;
-                    if eff < best_eff {
-                        second_eff = best_eff;
-                        second_i = best_i;
-                        best_eff = eff;
-                        best_i = i;
-                    } else if eff < second_eff {
-                        second_eff = eff;
-                        second_i = i;
-                    }
-                }
-
-                let border_dist = (second_eff - best_eff).max(0.0);
+                let (best_i, second_i, border_dist) = find_plate_at(p, &plates, warp_seed);
 
                 let pl1 = &plates[best_i];
                 let pl2 = &plates[second_i];
@@ -294,6 +456,7 @@ pub fn simulate_tectonics(
 
                 // Orogeny / trenches / mid-ocean ridges / transform shear fracture lines
                 let mut volc = 0.0f32;
+                let mut tectonic_orogeny = 0.0f32;
                 if shear > 0.25 && convergence.abs() < 0.22 {
                     // Transform fault ridges and linear valleys
                     elev += ((shear - 0.25).min(1.0) * b_sharp) * 420.0 * roughness;
@@ -303,12 +466,14 @@ pub fn simulate_tectonics(
                     if pl1.is_continental && pl2.is_continental {
                         // Himalayan-style mountain belt
                         elev += push * 4900.0 * roughness;
+                        tectonic_orogeny = tectonic_orogeny.max(push * 1.15);
                         volc += push * 0.25;
                     } else if pl1.is_continental != pl2.is_continental {
                         // Subduction zone: Andes-like volcanic arc on continental side, trench on oceanic
                         if pl1.is_continental {
                             let arc_peak = (-(border_dist - 0.055).powi(2) / 0.0028).exp();
                             elev += arc_peak * convergence * 3800.0 * roughness;
+                            tectonic_orogeny = tectonic_orogeny.max(arc_peak * convergence * 1.05);
                             volc += arc_peak * convergence * 0.92;
                         } else {
                             elev -= push * 3400.0;
@@ -318,6 +483,7 @@ pub fn simulate_tectonics(
                         // Island arc + trench
                         let arc = (-(border_dist - 0.04).powi(2) / 0.0020).exp();
                         elev += (arc * 2400.0 - b_sharp * 1800.0) * convergence.min(1.1);
+                        tectonic_orogeny = tectonic_orogeny.max(arc * convergence * 0.75);
                         volc += arc * convergence * 0.72;
                     }
                 } else if convergence < -0.08 {
@@ -332,27 +498,50 @@ pub fn simulate_tectonics(
                     }
                 }
 
-                // Organic multi-scale planetary terrain noise (3D sphere = zero polar seams)
-                let macro_cont = domain_warped_fbm3(p, cont_seed, 5, 1.85, 0.44);
-                let ridged = ridged_fbm3(p, ridge_seed, 5, 3.8);
-                let fine = fbm3(p, detail_seed, 4, 10.0, 2.1, 0.52);
-                // High-frequency coastline fractal for natural fjords, bays, and island chains
-                let coast_detail = fbm3(p, detail_seed ^ 0x8833_22aa, 3, 21.0, 2.15, 0.5);
+                // Broad sweeping continents & basins (3D sphere = zero polar seams)
+                let macro_cont = domain_warped_fbm3(p, cont_seed, 4, 1.65, 0.42);
+                elev += macro_cont * 2900.0 * roughness;
 
-                elev += macro_cont * 3150.0 * roughness;
-                let mountain_mask = ((macro_cont + 0.35) * 1.15).clamp(0.15, 1.0);
-                elev += (ridged - 0.28) * 3200.0 * mountain_mask * roughness;
-                elev += fine * 560.0 * roughness;
-                elev += coast_detail * 230.0 * roughness;
+                // Sparse ancient eroded fold belts (Appalachian / Ural style)
+                let belt_raw = ridged_fbm3(p, ridge_seed ^ 0x1357_2468, 3, 1.55);
+                let ancient_belt =
+                    smoothstep_local(0.68, 0.90, belt_raw) * if pl1.is_continental { 0.55 } else { 0.0 };
 
-                // Hotspot volcanoes (scattered mantle plumes)
-                let hotspot = ridged_fbm3(p, volcanic_seed, 3, 5.2);
-                if hotspot > 0.76 {
-                    let h = (hotspot - 0.76) / 0.24;
-                    let h2 = h * h;
-                    let volc_mult = if planet_class == PlanetClass::Volcanic { 1.8 } else { 1.0 };
-                    elev += h2 * 3200.0 * volc_mult;
-                    volc += h2 * 0.95 * volc_mult;
+                // Confine dramatic ridged mountain chains to convergent orogenies & ancient fold belts
+                let mountain_zone = (tectonic_orogeny * 1.15 + ancient_belt).clamp(0.0, 1.0);
+                if mountain_zone > 0.005 {
+                    let ridged = ridged_fbm3(p, ridge_seed, 4, 3.3);
+                    elev += (ridged - 0.18).max(0.0) * 2950.0 * mountain_zone * roughness;
+                }
+
+                // Gentle rolling terrain on plains, stronger texture inside mountain belts
+                let fine = fbm3(p, detail_seed, 3, 7.5, 2.05, 0.48);
+                elev += fine * (110.0 + mountain_zone * 420.0) * roughness;
+
+                // Gate high-frequency coastline fractal strictly to shoreline band so inland plains stay clean
+                let coast_band = 1.0 - ((elev + 250.0).abs() / 950.0).clamp(0.0, 1.0);
+                if coast_band > 0.01 {
+                    let coast_detail = fbm3(p, detail_seed ^ 0x8833_22aa, 3, 19.0, 2.15, 0.5);
+                    elev += coast_detail * 220.0 * coast_band * roughness;
+                }
+
+                // Discrete mantle-plume hotspots (curved volcanic island/seamount trails & calderas)
+                for ed in &edifices {
+                    let d = dot3(p, ed.center);
+                    if d > ed.cos_cutoff {
+                        let ang = d.clamp(-1.0, 1.0).acos();
+                        let t = ang / ed.radius;
+                        if t < 2.6 {
+                            let flank =
+                                1.0 + fbm3(p, volcanic_seed ^ 0x9933, 2, 18.0, 2.0, 0.5) * 0.22;
+                            let mut cone = (-(t * t) / 1.15).exp() * flank;
+                            if ed.is_head && t < 0.28 {
+                                cone -= (1.0 - (t / 0.28).powi(2)) * 0.14;
+                            }
+                            elev += cone.max(0.0) * ed.height_m;
+                            volc = (volc + (-(t * t) / 0.65).exp() * ed.volcanism).min(1.0);
+                        }
+                    }
                 }
 
                 if planet_class == PlanetClass::Volcanic {
@@ -428,7 +617,7 @@ pub fn simulate_tectonics(
         if rel > 0.0 {
             let norm = (rel / 6200.0).max(0.0);
             // Flatten lowlands slightly while keeping high ridges tall and dramatic
-            let shaped = norm.powf(1.24) * 6600.0;
+            let shaped = norm.powf(1.28) * 6800.0;
             *e = shaped.min(9200.0);
         } else {
             *e = rel;
@@ -440,6 +629,7 @@ pub fn simulate_tectonics(
 
     TectonicOutput {
         plates,
+        hotspots,
         elevation_m,
         erosion,
         plate_id,

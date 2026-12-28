@@ -173,6 +173,18 @@ pub struct StarInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HotspotInfo {
+    pub id: u16,
+    pub name: String,
+    pub lat: f32,
+    pub lon: f32,
+    pub is_oceanic: bool,
+    pub intensity: f32,
+    pub chain_length: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GenerationConfig {
     pub seed: u64,
     #[serde(default)]
@@ -188,6 +200,9 @@ pub struct GenerationConfig {
     /// Number of tectonic plates (6..24)
     #[serde(default = "default_plates")]
     pub tectonic_plates: u32,
+    /// Number of discrete volcanic mantle-plume hotspots (0..20)
+    #[serde(default = "default_hotspots")]
+    pub hotspot_count: u32,
     /// Terrain roughness multiplier (0.5..1.8)
     #[serde(default = "default_roughness")]
     pub roughness: f32,
@@ -221,6 +236,9 @@ fn default_width() -> u32 {
 fn default_plates() -> u32 {
     14
 }
+fn default_hotspots() -> u32 {
+    8
+}
 fn default_roughness() -> f32 {
     1.0
 }
@@ -240,6 +258,7 @@ impl Default for GenerationConfig {
             sea_level_offset: 0.0,
             temperature_offset_c: 0.0,
             tectonic_plates: default_plates(),
+            hotspot_count: default_hotspots(),
             roughness: default_roughness(),
             moisture_multiplier: default_moisture(),
             territory_count: default_territories(),
@@ -362,6 +381,7 @@ pub struct PlanetStats {
     pub biome_breakdown: Vec<BiomeShare>,
     pub territories: Vec<TerritoryInfo>,
     pub cities: Vec<CityInfo>,
+    pub hotspots: Vec<HotspotInfo>,
     pub star: StarInfo,
 }
 
@@ -386,6 +406,7 @@ pub struct PointInspection {
     pub volcanism: f32,
     pub territory_id: u16,
     pub territory_name: Option<String>,
+    pub hotspot_name: Option<String>,
     pub river_flow: f32,
 }
 
@@ -397,6 +418,8 @@ pub struct PlanetGrid {
     pub elevation_m: Vec<f32>,
     pub temperature_c: Vec<f32>,
     pub moisture: Vec<f32>,
+    pub continentality: Vec<f32>,
+    pub coastal_shelf: Vec<f32>,
     pub biome_id: Vec<u8>,
     pub plate_id: Vec<u16>,
     pub tectonic_stress: Vec<f32>,

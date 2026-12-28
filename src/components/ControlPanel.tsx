@@ -292,6 +292,22 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
             <label className="block">
               <div className="flex justify-between text-xs mb-1">
+                <span className="text-[#95a0ae]">Hotspots vulcânicos</span>
+                <span className="font-mono-data text-[#e6ebf1]">{config.hotspotCount}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={20}
+                step={1}
+                value={config.hotspotCount}
+                onChange={(e) => update('hotspotCount', Number(e.target.value))}
+                className="planet-slider"
+              />
+            </label>
+
+            <label className="block">
+              <div className="flex justify-between text-xs mb-1">
                 <span className="text-[#95a0ae]">Rugosidade do terreno</span>
                 <span className="font-mono-data text-[#e6ebf1]">{config.roughness.toFixed(2)}×</span>
               </div>

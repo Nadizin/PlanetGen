@@ -76,11 +76,13 @@ export function getLayerLegend(layer: MapLayer, stats: PlanetStats | null): Lege
     case 'tectonics':
       return {
         title: 'Placas Tectônicas',
-        subtitle: stats ? `${stats.plateCount} placas simuladas` : undefined,
+        subtitle: stats
+          ? `${stats.plateCount} placas, ${stats.hotspots?.length ?? 0} hotspots`
+          : undefined,
         swatches: [
           { color: '#f43f5e', label: 'Convergente (Cordilheiras)' },
           { color: '#22d3ee', label: 'Divergente (Dorsais/Rift)' },
-          { color: '#facc15', label: 'Vulcanismo Ativo' },
+          { color: '#facc15', label: 'Vulcanismo / Hotspots' },
           { color: '#f5f8ff', label: 'Limite de Placa' },
         ],
       };

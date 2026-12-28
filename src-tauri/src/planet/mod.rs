@@ -72,6 +72,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         height,
         planet_class,
         config.tectonic_plates,
+        config.hotspot_count,
         config.roughness,
         config.sea_level_offset,
     );
@@ -215,6 +216,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         biome_breakdown,
         territories: terr.territories,
         cities: terr.cities,
+        hotspots: tect.hotspots,
         star: clim.star,
     };
 
@@ -225,6 +227,8 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         elevation_m: tect.elevation_m,
         temperature_c: clim.temperature_c,
         moisture: clim.moisture,
+        continentality: clim.continentality,
+        coastal_shelf: clim.coastal_shelf,
         biome_id: clim.biome_id,
         plate_id: tect.plate_id,
         tectonic_stress: tect.tectonic_stress,
@@ -292,6 +296,21 @@ pub fn inspect_point(grid: &PlanetGrid, lat: f32, lon: f32) -> PointInspection {
         None
     };
 
+    let p = noise::lat_lon_to_vec3(lat_c, lon_c);
+    let hs_cos = 3.8f32.to_radians().cos();
+    let hotspot_name = grid.stats.hotspots.iter().find_map(|h| {
+        let hp = noise::lat_lon_to_vec3(h.lat, h.lon);
+        if noise::dot3(p, hp) > hs_cos {
+            Some(format!(
+                "{} ({})",
+                h.name,
+                if h.is_oceanic { "Oceânico" } else { "Continental" }
+            ))
+        } else {
+            None
+        }
+    });
+
     PointInspection {
         lat: lat_c,
         lon: lon_c,
@@ -311,6 +330,7 @@ pub fn inspect_point(grid: &PlanetGrid, lat: f32, lon: f32) -> PointInspection {
         volcanism: grid.volcanism[idx],
         territory_id: tid,
         territory_name,
+        hotspot_name,
         river_flow: grid.river_flow[idx],
     }
 }
@@ -469,8 +489,12 @@ mod tests {
         let w = grid.width as usize;
         let h = grid.height as usize;
 
-        let mut polar_lum = 0.0f64;
-        let mut polar_n = 0u64;
+        let mut polar_temp_sum = 0.0f64;
+        let mut polar_temp_n = 0u64;
+        let mut polar_land_lum = 0.0f64;
+        let mut polar_land_n = 0u64;
+        let mut eq_temp_sum = 0.0f64;
+        let mut eq_temp_n = 0u64;
         let mut eq_land_lum = 0.0f64;
         let mut eq_land_n = 0u64;
 
@@ -480,22 +504,163 @@ mod tests {
                 let idx = y * w + x;
                 let p = idx * 4;
                 let lum = 0.2126 * rgba[p] as f64 + 0.7152 * rgba[p + 1] as f64 + 0.0722 * rgba[p + 2] as f64;
-                if lat.abs() > 78.0 {
-                    polar_lum += lum;
-                    polar_n += 1;
-                } else if lat.abs() < 18.0 && grid.elevation_m[idx] > 40.0 && grid.elevation_m[idx] < 1400.0 {
-                    eq_land_lum += lum;
-                    eq_land_n += 1;
+                if lat.abs() > 70.0 {
+                    polar_temp_sum += grid.temperature_c[idx] as f64;
+                    polar_temp_n += 1;
+                    if grid.elevation_m[idx] > 50.0 {
+                        polar_land_lum += lum;
+                        polar_land_n += 1;
+                    }
+                } else if lat.abs() < 18.0 {
+                    eq_temp_sum += grid.temperature_c[idx] as f64;
+                    eq_temp_n += 1;
+                    if grid.elevation_m[idx] > 40.0 && grid.elevation_m[idx] < 1400.0 {
+                        eq_land_lum += lum;
+                        eq_land_n += 1;
+                    }
                 }
             }
         }
-        let avg_polar = polar_lum / polar_n.max(1) as f64;
-        assert!(avg_polar > 140.0, "Expected bright snowy poles, got {}", avg_polar);
+        let avg_polar_t = polar_temp_sum / polar_temp_n.max(1) as f64;
+        let avg_eq_t = eq_temp_sum / eq_temp_n.max(1) as f64;
+        assert!(
+            avg_polar_t < avg_eq_t - 25.0,
+            "Poles ({:.1}C) should be >25C colder than equator ({:.1}C)",
+            avg_polar_t,
+            avg_eq_t
+        );
+        if polar_land_n > 10 {
+            let avg_polar_land = polar_land_lum / polar_land_n as f64;
+            assert!(avg_polar_land > 135.0, "Expected snowy polar land, got lum={}", avg_polar_land);
+        }
         if eq_land_n > 20 {
             let avg_eq = eq_land_lum / eq_land_n as f64;
             assert!(avg_eq < 155.0, "Expected non-snowy equatorial lowlands, got {}", avg_eq);
-            assert!(avg_polar > avg_eq + 35.0, "Poles ({}) should be much brighter/snowier than equator ({})", avg_polar, avg_eq);
         }
+    }
+
+    #[test]
+    fn polar_open_ocean_not_excessively_frozen() {
+        for seed in [42_026u64, 12_345, 77_777, 202_612, 999_001] {
+            let grid = generate_planet(GenerationConfig {
+                seed,
+                width: 256,
+                preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+                ..Default::default()
+            });
+            assert!(
+                grid.stats.ice_coverage_pct < 24.0,
+                "seed={} ice_coverage_pct={} too high",
+                seed,
+                grid.stats.ice_coverage_pct
+            );
+            let w = grid.width as usize;
+            let h = grid.height as usize;
+            let mut open_n = 0u64;
+            let mut liquid_n = 0u64;
+            for y in 0..h {
+                let lat = 90.0 - ((y as f32 + 0.5) / h as f32) * 180.0;
+                if !(60.0..=76.0).contains(&lat.abs()) {
+                    continue;
+                }
+                for x in 0..w {
+                    let idx = y * w + x;
+                    if grid.elevation_m[idx] < 0.0 && grid.continentality[idx] < 0.15 {
+                        open_n += 1;
+                        if grid.biome_id[idx] != BIOME_SEA_ICE {
+                            liquid_n += 1;
+                        }
+                    }
+                }
+            }
+            if open_n > 40 {
+                let liquid_ratio = liquid_n as f64 / open_n as f64;
+                assert!(
+                    liquid_ratio > 0.80,
+                    "seed={} open polar ocean liquid_ratio={:.2} (expected >0.80)",
+                    seed,
+                    liquid_ratio
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plains_smooth_without_mini_mountain_spam() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        assert!(
+            grid.stats.highest_peak_m > 3200.0,
+            "Expected tall tectonic peaks >3200m, got {}",
+            grid.stats.highest_peak_m
+        );
+        let w = grid.width as usize;
+        let h = grid.height as usize;
+        let mut plains_n = 0u64;
+        let mut smooth_n = 0u64;
+        for y in 1..(h - 1) {
+            for x in 0..w {
+                let idx = y * w + x;
+                let e = grid.elevation_m[idx];
+                if e > 0.0 && e < 900.0 && grid.tectonic_stress[idx].abs() < 0.15 {
+                    plains_n += 1;
+                    let xm = (x + w - 1) % w;
+                    let xp = (x + 1) % w;
+                    let max_diff = (e - grid.elevation_m[y * w + xm])
+                        .abs()
+                        .max((e - grid.elevation_m[y * w + xp]).abs())
+                        .max((e - grid.elevation_m[(y - 1) * w + x]).abs())
+                        .max((e - grid.elevation_m[(y + 1) * w + x]).abs());
+                    if max_diff < 260.0 {
+                        smooth_n += 1;
+                    }
+                }
+            }
+        }
+        assert!(plains_n > 200, "Expected substantial continental plains");
+        let smooth_ratio = smooth_n as f64 / plains_n as f64;
+        assert!(
+            smooth_ratio > 0.50,
+            "Expected >50% smooth plains, got {:.2}",
+            smooth_ratio
+        );
+    }
+
+    #[test]
+    fn random_hotspots_generated_with_volcanism() {
+        let with_hs = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            hotspot_count: 8,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        assert_eq!(with_hs.stats.hotspots.len(), 8);
+        for hs in &with_hs.stats.hotspots {
+            let pt = inspect_point(&with_hs, hs.lat, hs.lon);
+            assert!(
+                pt.volcanism > 0.55,
+                "Hotspot {} at ({:.1},{:.1}) has low volcanism={:.2}",
+                hs.name,
+                hs.lat,
+                hs.lon,
+                pt.volcanism
+            );
+            assert!(pt.hotspot_name.is_some());
+        }
+
+        let no_hs = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            hotspot_count: 0,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        assert!(no_hs.stats.hotspots.is_empty());
     }
 
     #[test]
