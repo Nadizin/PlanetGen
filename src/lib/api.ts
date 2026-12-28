@@ -19,7 +19,7 @@ export async function fetchLayerRgba(layer: MapLayer): Promise<Uint8Array> {
 }
 
 export async function fetchAuxTextureRgba(
-  kind: 'heightmap' | 'normalmap' | 'clouds' | 'specular',
+  kind: 'heightmap' | 'normalmap' | 'clouds' | 'specular' | 'phys_a' | 'phys_b',
 ): Promise<Uint8Array> {
   const res = await invoke<ArrayBuffer>('get_aux_texture_rgba', { kind });
   return new Uint8Array(res);

@@ -12,6 +12,7 @@ import {
   PanelLeft,
   PanelRight,
   Compass,
+  Settings,
 } from 'lucide-react';
 import {
   MAP_LAYERS,
@@ -44,6 +45,7 @@ interface TopBarProps {
   onToggleRight: () => void;
   onRandomize: () => void;
   onExportPng: () => void;
+  onOpenSettings: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -68,6 +70,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleRight,
   onRandomize,
   onExportPng,
+  onOpenSettings,
 }) => {
   const [copied, setCopied] = React.useState(false);
 
@@ -175,6 +178,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Exportar camada atual em PNG"
           >
             <Download className="w-4 h-4" />
+          </button>
+          <button
+            onClick={onOpenSettings}
+            className="p-1.5 rounded border border-[#2a313b] text-[#95a0ae] hover:text-[#e6ebf1] hover:bg-[#1c2128] transition-colors"
+            title="Configurações do programa"
+            aria-label="Abrir configurações do programa"
+          >
+            <Settings className="w-4 h-4" />
           </button>
           <button
             onClick={onToggleRight}

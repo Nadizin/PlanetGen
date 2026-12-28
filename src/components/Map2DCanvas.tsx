@@ -5,12 +5,27 @@ import { forwardProject, inverseProject } from '../lib/projections';
 import { fetchRegionTileRgba } from '../lib/api';
 import { getLayerLegend } from '../lib/legends';
 import { getTerrainDetailTexture } from '../lib/detailTexture';
+import {
+  applyWebGL2Anisotropy,
+  getWebGL2MaxAnisotropy,
+  loadGeoAtlasArrays,
+  uploadGeoArraysToWebGL2,
+} from '../lib/geoAtlas';
+import {
+  getAtmosphereVisual,
+  PLANET_SURFACE_GLSL,
+  planetClassToInt,
+} from '../lib/planetSurfaceShader';
+import type { TextureQuality } from '../lib/preferences';
 
 interface Map2DCanvasProps {
   layerRgba: Uint8Array | null;
   heightmapRgba: Uint8Array | null;
+  normalmapRgba: Uint8Array | null;
   specularRgba: Uint8Array | null;
   cloudsRgba: Uint8Array | null;
+  physARgba: Uint8Array | null;
+  physBRgba: Uint8Array | null;
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
@@ -18,6 +33,8 @@ interface Map2DCanvasProps {
   showClouds: boolean;
   showGrid: boolean;
   showLabels: boolean;
+  textureQuality: TextureQuality;
+  orbitalPostProcess: boolean;
   stats: PlanetStats | null;
   focusTarget: { lat: number; lon: number; ts: number } | null;
   pinnedCoord: { lat: number; lon: number } | null;
@@ -37,6 +54,7 @@ void main() {
 
 const FRAG_SRC = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 
 in vec2 v_uv;
 out vec4 outColor;
@@ -46,6 +64,18 @@ uniform sampler2D u_clouds;
 uniform sampler2D u_tile;
 uniform sampler2D u_detail;
 uniform sampler2D u_specular;
+uniform sampler2D u_physA;
+uniform sampler2D u_physB;
+uniform sampler2D u_normalMap;
+uniform sampler2DArray u_geoAlbedo;
+uniform sampler2DArray u_geoPbr;
+uniform float u_useRealSatellite;
+uniform int u_planetClass;
+uniform vec3 u_atmosColor;
+uniform float u_atmosDensity;
+uniform float u_postProcess;
+uniform float u_hexStart;
+uniform float u_hexEnd;
 uniform float u_hasTile;
 uniform vec4 u_tileBounds; // lonMin, latMin, lonMax, latMax
 uniform float u_showClouds;
@@ -57,6 +87,8 @@ uniform float u_zoom;
 
 const float PI = 3.14159265359;
 const float MAX_MERC = 2.68190567;
+
+${PLANET_SURFACE_GLSL}
 
 // Returns signed distance-like coverage in [0, 1] for crisp anti-aliased map edges
 bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
@@ -194,27 +226,79 @@ void main() {
   }
 
   uv.y = clamp(uv.y, 0.0005, 0.9995);
-  vec4 mapCol = sampleWithLodTile(uv);
+  vec2 matUv = uv * vec2(18.0, 9.0);
+  vec2 matDdx = dFdx(matUv);
+  vec2 matDdy = dFdy(matUv);
 
-  // Dual-scale tileable procedural terrain detail splatting (masked off open oceans)
-  if (u_detailStrength > 0.01) {
-    float rough = texture(u_specular, uv).r; // high (~0.91) on land/ice, low (~0.21) on open water
-    float landMask = smoothstep(0.35, 0.72, rough);
-    if (landMask > 0.01) {
-      vec4 dMacro = texture(u_detail, uv * vec2(26.0, 13.0));
-      vec4 dMicro = texture(u_detail, uv * vec2(92.0, 46.0));
-      float zoomMix = clamp((u_zoom - 1.0) * 0.25, 0.0, 1.0);
+  vec4 mapCol;
+  if (u_useRealSatellite > 0.5) {
+    vec4 physA = texture(u_physA, uv);
+    vec4 physB = texture(u_physB, uv);
+    float hexWeight = smoothstep(u_hexStart, u_hexEnd, u_zoom);
+    SurfaceEval se = evaluatePlanetSurface(
+      u_planetClass,
+      physA,
+      physB,
+      u_geoAlbedo,
+      u_geoPbr,
+      matUv,
+      matDdx,
+      matDdy,
+      hexWeight
+    );
 
-      // Rock crag / organic soil grain
-      float grain = mix(dMacro.g - 0.5, (dMacro.g * 0.45 + dMicro.g * 0.55) - 0.5, zoomMix);
-      float ridge = mix(dMacro.r, (dMacro.r * 0.4 + dMicro.r * 0.6), zoomMix);
-      // Screen-space micro-bump derivative shading along NW sunlight
-      float h = mix(dMacro.r, dMicro.a, zoomMix * 0.7);
-      float bump = (dFdx(h) * -0.7 + dFdy(h) * 0.7) * 18.0;
-      bump = clamp(bump, -0.18, 0.18);
+    vec3 macroN = texture(u_normalMap, uv).rgb * 2.0 - 1.0;
+    float microStr = mix(0.32, 0.55, clamp((u_zoom - 1.0) * 0.3, 0.0, 1.0));
+    vec3 n = normalize(vec3(
+      macroN.x * 1.15 + se.microNxy.x * microStr,
+      -macroN.y * 1.15 + se.microNxy.y * microStr,
+      max(0.25, macroN.z)
+    ));
+    vec3 sunDir = normalize(vec3(-0.56, -0.44, 0.70));
+    vec3 fillDir = normalize(vec3(0.48, 0.42, 0.76));
+    float sun = max(dot(n, sunDir), 0.0);
+    float fill = max(dot(n, fillDir), 0.0);
 
-      float shadeMod = 1.0 + (grain * 0.16 + (ridge - 0.5) * 0.14 + bump * 0.55) * u_detailStrength * landMask;
-      mapCol.rgb = clamp(mapCol.rgb * shadeMod, 0.0, 1.0);
+    float shade = clamp((0.46 + sun * 0.68 + fill * 0.20) * mix(0.62, 1.0, se.ao), 0.34, 1.32);
+    // Subtle warm sun + cool sky fill on land/ice; cleaner reflection on open water
+    vec3 lightTint = mix(
+      vec3(shade * (1.0 + sun * 0.055), shade, shade * (1.0 + (1.0 - sun) * 0.05)),
+      vec3(0.88 + 0.14 * shade),
+      se.isWater
+    );
+    vec3 lit = se.albedo * lightTint;
+
+    // Crisp subtle ocean sun glint proportional to roughness
+    if (se.isWater > 0.05) {
+      vec3 hVec = normalize(sunDir + vec3(0.0, 0.0, 1.0));
+      float spec = pow(max(dot(n, hVec), 0.0), mix(18.0, 48.0, 1.0 - se.roughness));
+      lit += vec3(0.16, 0.20, 0.24) * spec * se.isWater * (1.0 - se.roughness);
+    }
+
+    float viewHaze = 0.22 + (1.0 - se.isWater) * 0.10;
+    vec3 finalRgb = applyOrbitalPost(lit, se.emissive, u_atmosColor, u_atmosDensity, viewHaze, u_postProcess);
+    mapCol = vec4(finalRgb, 1.0);
+  } else {
+    mapCol = sampleWithLodTile(uv);
+
+    // Dual-scale tileable procedural terrain detail splatting (masked off open oceans)
+    if (u_detailStrength > 0.01) {
+      float rough = texture(u_specular, uv).r; // high (~0.91) on land/ice, low (~0.21) on open water
+      float landMask = smoothstep(0.35, 0.72, rough);
+      if (landMask > 0.01) {
+        vec4 dMacro = texture(u_detail, uv * vec2(26.0, 13.0));
+        vec4 dMicro = texture(u_detail, uv * vec2(92.0, 46.0));
+        float zoomMix = clamp((u_zoom - 1.0) * 0.25, 0.0, 1.0);
+
+        float grain = mix(dMacro.g - 0.5, (dMacro.g * 0.45 + dMicro.g * 0.55) - 0.5, zoomMix);
+        float ridge = mix(dMacro.r, (dMacro.r * 0.4 + dMicro.r * 0.6), zoomMix);
+        float h = mix(dMacro.r, dMicro.a, zoomMix * 0.7);
+        float bump = (dFdx(h) * -0.7 + dFdy(h) * 0.7) * 18.0;
+        bump = clamp(bump, -0.18, 0.18);
+
+        float shadeMod = 1.0 + (grain * 0.16 + (ridge - 0.5) * 0.14 + bump * 0.55) * u_detailStrength * landMask;
+        mapCol.rgb = clamp(mapCol.rgb * shadeMod, 0.0, 1.0);
+      }
     }
   }
 
@@ -257,8 +341,11 @@ function projToInt(p: ProjectionType): number {
 export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   layerRgba,
   heightmapRgba: _heightmapRgba,
+  normalmapRgba,
   specularRgba,
   cloudsRgba,
+  physARgba,
+  physBRgba,
   texWidth,
   texHeight,
   layer,
@@ -266,6 +353,8 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   showClouds,
   showGrid,
   showLabels,
+  textureQuality,
+  orbitalPostProcess,
   stats,
   focusTarget,
   pinnedCoord,
@@ -276,6 +365,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const glCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
+  const [atlasReady, setAtlasReady] = useState(false);
 
   const glStateRef = useRef<{
     gl: WebGL2RenderingContext;
@@ -285,11 +375,29 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     tileTex: WebGLTexture;
     detailTex: WebGLTexture;
     specularTex: WebGLTexture;
+    physATex: WebGLTexture;
+    physBTex: WebGLTexture;
+    normalTex: WebGLTexture;
+    geoAlbedoTex: WebGLTexture | null;
+    geoPbrTex: WebGLTexture | null;
+    maxAniso: number;
     uMap: WebGLUniformLocation | null;
     uClouds: WebGLUniformLocation | null;
     uTile: WebGLUniformLocation | null;
     uDetail: WebGLUniformLocation | null;
     uSpecular: WebGLUniformLocation | null;
+    uPhysA: WebGLUniformLocation | null;
+    uPhysB: WebGLUniformLocation | null;
+    uNormalMap: WebGLUniformLocation | null;
+    uGeoAlbedo: WebGLUniformLocation | null;
+    uGeoPbr: WebGLUniformLocation | null;
+    uUseRealSatellite: WebGLUniformLocation | null;
+    uPlanetClass: WebGLUniformLocation | null;
+    uAtmosColor: WebGLUniformLocation | null;
+    uAtmosDensity: WebGLUniformLocation | null;
+    uPostProcess: WebGLUniformLocation | null;
+    uHexStart: WebGLUniformLocation | null;
+    uHexEnd: WebGLUniformLocation | null;
     uHasTile: WebGLUniformLocation | null;
     uTileBounds: WebGLUniformLocation | null;
     uShowClouds: WebGLUniformLocation | null;
@@ -301,9 +409,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   } | null>(null);
 
   const [view, setView] = useState({ cx: 0, cy: 0, zoom: 1.0 });
-  const [lodLabel, setLodLabel] = useState<'LOD 1× Global' | 'LOD 2× Regional' | 'LOD 3× Ultra'>(
-    'LOD 1× Global',
-  );
+  const [lodLabel, setLodLabel] = useState<string>('LOD 1× Global');
   const [lodLoading, setLodLoading] = useState(false);
 
   const viewRef = useRef(view);
@@ -402,9 +508,44 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     gl.bindTexture(gl.TEXTURE_2D, state.specularTex);
     gl.uniform1i(state.uSpecular, 4);
 
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, state.physATex);
+    gl.uniform1i(state.uPhysA, 5);
+
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, state.physBTex);
+    gl.uniform1i(state.uPhysB, 6);
+
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, state.normalTex);
+    gl.uniform1i(state.uNormalMap, 7);
+
+    const hasRealSat =
+      layer === 'satellite' &&
+      Boolean(physARgba && physBRgba && normalmapRgba && state.geoAlbedoTex && state.geoPbrTex);
+
+    if (state.geoAlbedoTex && state.geoPbrTex) {
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, state.geoAlbedoTex);
+      gl.uniform1i(state.uGeoAlbedo, 8);
+
+      gl.activeTexture(gl.TEXTURE9);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, state.geoPbrTex);
+      gl.uniform1i(state.uGeoPbr, 9);
+    }
+
+    const atmos = getAtmosphereVisual(stats?.planetClass, stats?.surfacePressureAtm);
+    gl.uniform1f(state.uUseRealSatellite, hasRealSat ? 1.0 : 0.0);
+    gl.uniform1i(state.uPlanetClass, planetClassToInt(stats?.planetClass));
+    gl.uniform3f(state.uAtmosColor, atmos.color[0], atmos.color[1], atmos.color[2]);
+    gl.uniform1f(state.uAtmosDensity, atmos.density);
+    gl.uniform1f(state.uPostProcess, orbitalPostProcess ? 1.0 : 0.0);
+    gl.uniform1f(state.uHexStart, textureQuality === 'high' ? 1.35 : 2.6);
+    gl.uniform1f(state.uHexEnd, textureQuality === 'high' ? 2.6 : 4.2);
+
     const detailStrength =
       layer === 'satellite'
-        ? 1.0
+        ? 0.0
         : layer === 'elevation'
           ? 0.65
           : layer === 'biomes'
@@ -681,7 +822,22 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
 
     if (hoverScreenRef.current) drawMarker(hoverScreenRef.current, false);
     if (pinnedCoord) drawMarker(pinnedCoord, true);
-  }, [layer, projection, showClouds, showGrid, showLabels, stats, normToScreen, pinnedCoord]);
+  }, [
+    layer,
+    projection,
+    showClouds,
+    showGrid,
+    showLabels,
+    stats,
+    normToScreen,
+    pinnedCoord,
+    physARgba,
+    physBRgba,
+    normalmapRgba,
+    textureQuality,
+    orbitalPostProcess,
+    atlasReady,
+  ]);
 
   // Initialize WebGL2
   useEffect(() => {
@@ -722,6 +878,10 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     const cloudTex = makeTex(gl.REPEAT);
     const tileTex = makeTex(gl.CLAMP_TO_EDGE);
     const specularTex = makeTex(gl.REPEAT);
+    const physATex = makeTex(gl.REPEAT);
+    const physBTex = makeTex(gl.REPEAT);
+    const normalTex = makeTex(gl.REPEAT);
+    const maxAniso = getWebGL2MaxAnisotropy(gl);
 
     const detailTex = gl.createTexture()!;
     const detail = getTerrainDetailTexture(512);
@@ -752,11 +912,29 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
       tileTex,
       detailTex,
       specularTex,
+      physATex,
+      physBTex,
+      normalTex,
+      geoAlbedoTex: null,
+      geoPbrTex: null,
+      maxAniso,
       uMap: gl.getUniformLocation(program, 'u_map'),
       uClouds: gl.getUniformLocation(program, 'u_clouds'),
       uTile: gl.getUniformLocation(program, 'u_tile'),
       uDetail: gl.getUniformLocation(program, 'u_detail'),
       uSpecular: gl.getUniformLocation(program, 'u_specular'),
+      uPhysA: gl.getUniformLocation(program, 'u_physA'),
+      uPhysB: gl.getUniformLocation(program, 'u_physB'),
+      uNormalMap: gl.getUniformLocation(program, 'u_normalMap'),
+      uGeoAlbedo: gl.getUniformLocation(program, 'u_geoAlbedo'),
+      uGeoPbr: gl.getUniformLocation(program, 'u_geoPbr'),
+      uUseRealSatellite: gl.getUniformLocation(program, 'u_useRealSatellite'),
+      uPlanetClass: gl.getUniformLocation(program, 'u_planetClass'),
+      uAtmosColor: gl.getUniformLocation(program, 'u_atmosColor'),
+      uAtmosDensity: gl.getUniformLocation(program, 'u_atmosDensity'),
+      uPostProcess: gl.getUniformLocation(program, 'u_postProcess'),
+      uHexStart: gl.getUniformLocation(program, 'u_hexStart'),
+      uHexEnd: gl.getUniformLocation(program, 'u_hexEnd'),
       uHasTile: gl.getUniformLocation(program, 'u_hasTile'),
       uTileBounds: gl.getUniformLocation(program, 'u_tileBounds'),
       uShowClouds: gl.getUniformLocation(program, 'u_showClouds'),
@@ -767,16 +945,36 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
       uZoom: gl.getUniformLocation(program, 'u_zoom'),
     };
 
+    let disposed = false;
+    loadGeoAtlasArrays()
+      .then((data) => {
+        if (disposed || !glStateRef.current) return;
+        const aniso = textureQuality === 'high' ? maxAniso : Math.min(4, maxAniso);
+        const { albedoTex, pbrTex } = uploadGeoArraysToWebGL2(gl, data, aniso);
+        glStateRef.current.geoAlbedoTex = albedoTex;
+        glStateRef.current.geoPbrTex = pbrTex;
+        setAtlasReady(true);
+      })
+      .catch(() => {
+        // Fallback keeps analytical satellite layer visible
+      });
+
     const ro = new ResizeObserver(() => renderFrame());
     if (containerRef.current) ro.observe(containerRef.current);
 
     return () => {
+      disposed = true;
       ro.disconnect();
       gl.deleteTexture(mapTex);
       gl.deleteTexture(cloudTex);
       gl.deleteTexture(tileTex);
       gl.deleteTexture(detailTex);
       gl.deleteTexture(specularTex);
+      gl.deleteTexture(physATex);
+      gl.deleteTexture(physBTex);
+      gl.deleteTexture(normalTex);
+      if (glStateRef.current?.geoAlbedoTex) gl.deleteTexture(glStateRef.current.geoAlbedoTex);
+      if (glStateRef.current?.geoPbrTex) gl.deleteTexture(glStateRef.current.geoPbrTex);
       gl.deleteProgram(program);
       gl.deleteShader(vs);
       gl.deleteShader(fs);
@@ -850,9 +1048,66 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     renderFrame();
   }, [cloudsRgba, texWidth, texHeight, renderFrame]);
 
-  // Adaptive Zoom-LOD Regional Tile Controller
+  // Upload packed physical fields & macro normal map once per planet
+  useEffect(() => {
+    const state = glStateRef.current;
+    if (!state || !physARgba || texWidth <= 0 || texHeight <= 0) return;
+    const { gl, physATex } = state;
+    gl.bindTexture(gl.TEXTURE_2D, physATex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texWidth, texHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, physARgba);
+    renderFrame();
+  }, [physARgba, texWidth, texHeight, renderFrame]);
+
+  useEffect(() => {
+    const state = glStateRef.current;
+    if (!state || !physBRgba || texWidth <= 0 || texHeight <= 0) return;
+    const { gl, physBTex } = state;
+    gl.bindTexture(gl.TEXTURE_2D, physBTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texWidth, texHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, physBRgba);
+    renderFrame();
+  }, [physBRgba, texWidth, texHeight, renderFrame]);
+
+  useEffect(() => {
+    const state = glStateRef.current;
+    if (!state || !normalmapRgba || texWidth <= 0 || texHeight <= 0) return;
+    const { gl, normalTex } = state;
+    gl.bindTexture(gl.TEXTURE_2D, normalTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texWidth, texHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, normalmapRgba);
+    renderFrame();
+  }, [normalmapRgba, texWidth, texHeight, renderFrame]);
+
+  // Sync anisotropic filtering when GPU texture quality preference changes
+  useEffect(() => {
+    const state = glStateRef.current;
+    if (!state || !state.geoAlbedoTex || !state.geoPbrTex) return;
+    const aniso = textureQuality === 'high' ? state.maxAniso : Math.min(4, state.maxAniso);
+    state.gl.bindTexture(state.gl.TEXTURE_2D_ARRAY, state.geoAlbedoTex);
+    applyWebGL2Anisotropy(state.gl, state.gl.TEXTURE_2D_ARRAY, aniso);
+    state.gl.bindTexture(state.gl.TEXTURE_2D_ARRAY, state.geoPbrTex);
+    applyWebGL2Anisotropy(state.gl, state.gl.TEXTURE_2D_ARRAY, aniso);
+    renderFrame();
+  }, [textureQuality, atlasReady, renderFrame]);
+
+  // Adaptive Zoom-LOD Regional Tile Controller (skipped on GPU Satellite splatting!)
   useEffect(() => {
     if (!stats || !layerRgba) return;
+
+    const realSatActive =
+      layer === 'satellite' && Boolean(physARgba && physBRgba && normalmapRgba && atlasReady);
+    if (realSatActive) {
+      if (tileStateRef.current.active) {
+        tileStateRef.current.active = false;
+        tileStateRef.current.reqId += 1;
+        renderFrame();
+      }
+      const hexStart = textureQuality === 'high' ? 1.35 : 2.6;
+      setLodLabel(view.zoom >= hexStart ? 'GPU Hex-LOD' : 'GPU Atlas');
+      setLodLoading(false);
+      return;
+    }
 
     if (view.zoom < 1.65) {
       if (tileStateRef.current.active) {
@@ -966,7 +1221,20 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     }, 110);
 
     return () => window.clearTimeout(timer);
-  }, [view, layer, projection, stats, layerRgba, screenToNorm, renderFrame]);
+  }, [
+    view,
+    layer,
+    projection,
+    stats,
+    layerRgba,
+    physARgba,
+    physBRgba,
+    normalmapRgba,
+    atlasReady,
+    textureQuality,
+    screenToNorm,
+    renderFrame,
+  ]);
 
   useEffect(() => {
     renderFrame();

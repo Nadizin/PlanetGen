@@ -32,6 +32,8 @@ interface ControlPanelProps {
   config: GenerationConfig;
   history: HistorySummary[];
   generating: boolean;
+  isDirty: boolean;
+  autoApply: boolean;
   activeSeed: number | null;
   onChangeConfig: (c: GenerationConfig) => void;
   onGenerate: (c?: GenerationConfig) => void;
@@ -55,6 +57,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   config,
   history,
   generating,
+  isDirty,
+  autoApply,
   activeSeed,
   onChangeConfig,
   onGenerate,
@@ -138,7 +142,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       </div>
 
       {tab === 'config' ? (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
           {/* Tipo de Planeta */}
           <div>
             <label className="block text-xs font-medium text-[#b6c0cc] mb-1.5">
@@ -754,18 +759,36 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               </div>
             )}
           </div>
+          </div>
 
-          {/* Action Buttons */}
-          <div className="pt-2 space-y-2">
+          {/* Sticky Action Footer */}
+          <div className="shrink-0 border-t border-[#2a313b] bg-[#15191e] p-3 space-y-2">
+            {autoApply ? (
+              <div className="text-[11px] text-[#95a0ae]">Auto-aplicar ativo (300 ms)</div>
+            ) : (
+              isDirty && (
+                <div className="text-[11px] text-[#9bc4ec]">Alterações pendentes</div>
+              )
+            )}
             <button
               onClick={() => onGenerate(config)}
               disabled={generating}
-              className="w-full flex items-center justify-center gap-2 py-2 rounded bg-[#4f8cc9] hover:bg-[#629dd6] text-[#0b1118] font-semibold text-xs transition-colors disabled:opacity-50"
+              className={`w-full flex items-center justify-center gap-2 py-2 rounded font-semibold text-xs transition-colors disabled:opacity-50 border ${
+                !autoApply && isDirty
+                  ? 'bg-[#5b9ad6] hover:bg-[#6ca8e2] border-[#8bc2f5]/50 text-[#091018]'
+                  : 'bg-[#4f8cc9] hover:bg-[#629dd6] border-transparent text-[#0b1118]'
+              }`}
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${generating ? 'animate-spin motion-reduce:animate-none' : ''}`}
               />
-              {generating ? 'Gerando planeta...' : 'Gerar Planeta'}
+              {generating
+                ? 'Gerando planeta...'
+                : autoApply
+                  ? 'Regenerar agora'
+                  : isDirty
+                    ? 'Aplicar alterações'
+                    : 'Gerar Planeta'}
             </button>
             <button
               onClick={onBatchGenerate}

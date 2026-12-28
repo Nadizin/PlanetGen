@@ -1,0 +1,22 @@
+PlanetGen Embedded Geological PBR Atlas - CC0 Public Domain
+
+Source: Poly Haven (https://polyhaven.com/)
+License: Creative Commons CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Included 512x512 seamless tiles (4x2 atlas, 2048x1024 RGB WebP):
+  Slot 0: leafy_grass - Forest canopy / dense vegetation (https://polyhaven.com/a/leafy_grass)
+  Slot 1: aerial_grass_rock - Sedimentary plain / soil (https://polyhaven.com/a/aerial_grass_rock)
+  Slot 2: sand_01 - Aeolian sand dunes (https://polyhaven.com/a/sand_01)
+  Slot 3: cliff_side - Stratified alpine rock (https://polyhaven.com/a/cliff_side)
+  Slot 4: mud_cracked_dry_03 - Fractured basalt / volcanic crust (https://polyhaven.com/a/mud_cracked_dry_03)
+  Slot 5: snow_field_aerial - Fractured glacial ice / snow (https://polyhaven.com/a/snow_field_aerial)
+  Slot 6: aerial_ground_rock - Cratered regolith (https://polyhaven.com/a/aerial_ground_rock)
+  Slot 7: aerial_beach_02 - Coastal sediment / fluid bed (https://polyhaven.com/a/aerial_beach_02)
+
+Packed files:
+  geo_albedo_atlas.webp : RGB = normalized diffuse albedo
+  geo_normal_atlas.webp : RGB = OpenGL tangent-space normal (nor_gl)
+  geo_mask_atlas.webp   : R = displacement/height, G = roughness, B = ambient occlusion
+
+No attribution is legally required under CC0; credits are included for provenance.

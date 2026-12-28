@@ -6,6 +6,7 @@ import { PlanetStatsPanel } from './components/PlanetStatsPanel';
 import { Map2DCanvas } from './components/Map2DCanvas';
 import { Globe3DCanvas } from './components/Globe3DCanvas';
 import { PointInspectorHud } from './components/PointInspectorHud';
+import { AppSettingsModal } from './components/AppSettingsModal';
 import {
   exportLayerPngWithDialog,
   fetchAuxTextureRgba,
@@ -14,6 +15,11 @@ import {
   getHistory,
   inspectPoint,
 } from './lib/api';
+import {
+  loadPreferences,
+  savePreferences,
+  type AppPreferences,
+} from './lib/preferences';
 import {
   DEFAULT_CONFIG,
   MAP_LAYERS,
@@ -28,7 +34,11 @@ import {
 } from './lib/types';
 
 export function App() {
+  const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
   const [config, setConfig] = useState<GenerationConfig>(DEFAULT_CONFIG);
+  const [appliedConfigJson, setAppliedConfigJson] = useState<string | null>(null);
   const [stats, setStats] = useState<PlanetStats | null>(null);
   const [texSize, setTexSize] = useState({ width: 0, height: 0 });
   const [activeLayerRgba, setActiveLayerRgba] = useState<Uint8Array | null>(null);
@@ -37,15 +47,23 @@ export function App() {
     normalmap: Uint8Array | null;
     clouds: Uint8Array | null;
     specular: Uint8Array | null;
-  }>({ heightmap: null, normalmap: null, clouds: null, specular: null });
+    physA: Uint8Array | null;
+    physB: Uint8Array | null;
+  }>({
+    heightmap: null,
+    normalmap: null,
+    clouds: null,
+    specular: null,
+    physA: null,
+    physB: null,
+  });
 
   const layerCacheRef = useRef<Partial<Record<MapLayer, Uint8Array>>>({});
   const generationIdRef = useRef(0);
 
   const [history, setHistory] = useState<HistorySummary[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('2d');
-  // Default projection: Mollweide equal-area
-  const [projection, setProjection] = useState<ProjectionType>('mollweide');
+  const [projection, setProjection] = useState<ProjectionType>(() => loadPreferences().defaultProjection);
   const [layer, setLayer] = useState<MapLayer>('satellite');
   const [showClouds, setShowClouds] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
@@ -93,24 +111,34 @@ export function App() {
 
         layerCacheRef.current = {};
         setConfig(res.config);
+        setAppliedConfigJson(JSON.stringify(res.config));
         setStats(res.stats);
         setTexSize({ width: res.width, height: res.height });
         setPinnedCoord(null);
         setInspection(null);
 
-        const [layerBytes, hm, nm, cl, sp, hist] = await Promise.all([
+        const [layerBytes, hm, nm, cl, sp, pa, pb, hist] = await Promise.all([
           fetchLayerRgba(layer),
           fetchAuxTextureRgba('heightmap'),
           fetchAuxTextureRgba('normalmap'),
           fetchAuxTextureRgba('clouds'),
           fetchAuxTextureRgba('specular'),
+          fetchAuxTextureRgba('phys_a'),
+          fetchAuxTextureRgba('phys_b'),
           getHistory(),
         ]);
 
         if (genId !== generationIdRef.current) return;
         layerCacheRef.current[layer] = layerBytes;
         setActiveLayerRgba(layerBytes);
-        setAuxTextures({ heightmap: hm, normalmap: nm, clouds: cl, specular: sp });
+        setAuxTextures({
+          heightmap: hm,
+          normalmap: nm,
+          clouds: cl,
+          specular: sp,
+          physA: pa,
+          physB: pb,
+        });
         setHistory(hist);
       } catch (err) {
         if (genId === generationIdRef.current) {
@@ -122,6 +150,23 @@ export function App() {
     },
     [config, layer],
   );
+
+  const handleUpdatePrefs = useCallback((next: AppPreferences) => {
+    setPrefs(next);
+    savePreferences(next);
+  }, []);
+
+  const isDirty = appliedConfigJson !== null && JSON.stringify(config) !== appliedConfigJson;
+
+  // Debounced auto-apply (300 ms) using generationIdRef to discard stale requests
+  useEffect(() => {
+    if (!prefs.autoApply || !isDirty) return;
+    const timer = window.setTimeout(() => {
+      runGenerate(config);
+    }, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config, prefs.autoApply, isDirty]);
 
   // Initial random habitable planet on startup
   useEffect(() => {
@@ -269,6 +314,7 @@ export function App() {
         onToggleRight={() => setRightOpen((v) => !v)}
         onRandomize={handleRandomize}
         onExportPng={handleExportPng}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -277,6 +323,8 @@ export function App() {
             config={config}
             history={history}
             generating={generating}
+            isDirty={isDirty}
+            autoApply={prefs.autoApply}
             activeSeed={stats?.seed ?? null}
             onChangeConfig={setConfig}
             onGenerate={runGenerate}
@@ -290,8 +338,11 @@ export function App() {
             <Map2DCanvas
               layerRgba={activeLayerRgba}
               heightmapRgba={auxTextures.heightmap}
+              normalmapRgba={auxTextures.normalmap}
               specularRgba={auxTextures.specular}
               cloudsRgba={auxTextures.clouds}
+              physARgba={auxTextures.physA}
+              physBRgba={auxTextures.physB}
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}
@@ -299,6 +350,8 @@ export function App() {
               showClouds={showClouds}
               showGrid={showGrid}
               showLabels={showLabels}
+              textureQuality={prefs.textureQuality}
+              orbitalPostProcess={prefs.orbitalPostProcess}
               stats={stats}
               focusTarget={focusTarget}
               pinnedCoord={pinnedCoord}
@@ -313,10 +366,14 @@ export function App() {
               normalmapRgba={auxTextures.normalmap}
               specularRgba={auxTextures.specular}
               cloudsRgba={auxTextures.clouds}
+              physARgba={auxTextures.physA}
+              physBRgba={auxTextures.physB}
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}
               showClouds={showClouds}
+              textureQuality={prefs.textureQuality}
+              orbitalPostProcess={prefs.orbitalPostProcess}
               stats={stats}
               focusTarget={focusTarget}
               onHoverCoord={handleHoverCoord}
@@ -359,6 +416,13 @@ export function App() {
           />
         )}
       </div>
+
+      <AppSettingsModal
+        open={settingsOpen}
+        prefs={prefs}
+        onChange={handleUpdatePrefs}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 }

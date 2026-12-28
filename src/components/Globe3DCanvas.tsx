@@ -2,8 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Sun, Pause, Play, RotateCcw, Map as MapIcon, Wind, Grid } from 'lucide-react';
-import type { MapLayer, PlanetClass, PlanetStats } from '../lib/types';
+import type { MapLayer, PlanetStats } from '../lib/types';
+import type { TextureQuality } from '../lib/preferences';
 import { getLayerLegend } from '../lib/legends';
+import { createThreeGeoArrayTextures, loadGeoAtlasArrays } from '../lib/geoAtlas';
+import {
+  getAtmosphereVisual,
+  PLANET_SURFACE_GLSL,
+  planetClassToInt,
+} from '../lib/planetSurfaceShader';
 
 interface Globe3DCanvasProps {
   layerRgba: Uint8Array | null;
@@ -11,10 +18,14 @@ interface Globe3DCanvasProps {
   normalmapRgba: Uint8Array | null;
   specularRgba: Uint8Array | null;
   cloudsRgba: Uint8Array | null;
+  physARgba: Uint8Array | null;
+  physBRgba: Uint8Array | null;
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
   showClouds: boolean;
+  textureQuality: TextureQuality;
+  orbitalPostProcess: boolean;
   stats: PlanetStats | null;
   focusTarget: { lat: number; lon: number; ts: number } | null;
   onHoverCoord: (coord: { lat: number; lon: number } | null) => void;
@@ -22,7 +33,160 @@ interface Globe3DCanvasProps {
   onSwitchTo2D: () => void;
 }
 
-// Clean FrontSide Fresnel atmospheric limb glow (prevents opaque washed-out outer ring)
+const PLANET_VERT = `
+uniform sampler2D uHeightMap;
+uniform float uReliefScale;
+out vec2 vUv;
+out vec3 vObjPos;
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+
+void main() {
+  vUv = uv;
+  vObjPos = normalize(position);
+  float h = texture(uHeightMap, uv).r;
+  float disp = (h - 0.48) * uReliefScale;
+  vec3 displaced = position + normal * disp;
+  vec4 wp = modelMatrix * vec4(displaced, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const PLANET_FRAG = `
+precision highp float;
+precision highp sampler2DArray;
+
+uniform sampler2D uBaseLayer;
+uniform sampler2D uPhysA;
+uniform sampler2D uPhysB;
+uniform sampler2D uNormalMap;
+uniform sampler2DArray uGeoAlbedo;
+uniform sampler2DArray uGeoPbr;
+
+uniform float uUseRealSatellite;
+uniform float uAnalytical;
+uniform int uPlanetClass;
+uniform vec3 uAtmosColor;
+uniform float uAtmosDensity;
+uniform float uPostProcess;
+uniform float uDayNight;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform float uCamDist;
+uniform float uHexStartDist;
+uniform float uHexEndDist;
+
+in vec2 vUv;
+in vec3 vObjPos;
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+out vec4 fragColor;
+
+${PLANET_SURFACE_GLSL}
+
+void main() {
+  vec3 Ngeom = normalize(vWorldNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 L = normalize(uSunDir);
+  vec3 Lfill = normalize(vec3(-L.x, -L.y * 0.4, -L.z));
+  float ndotv = max(dot(Ngeom, V), 0.0);
+
+  // Tangent basis around unit sphere normal for macro & micro normal perturbation
+  vec3 upRef = abs(Ngeom.y) < 0.96 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 T = normalize(cross(upRef, Ngeom));
+  vec3 B = normalize(cross(Ngeom, T));
+
+  if (uUseRealSatellite > 0.5) {
+    // Polar-free hybrid UV: continuous equirectangular below 60°, polar planar cap above 60°
+    vec3 pObj = normalize(vObjPos);
+    vec2 eqUv = vUv * vec2(12.0, 6.0);
+    vec2 polUv = pObj.xz * 3.8;
+    vec2 eqDdx = dFdx(eqUv);
+    vec2 eqDdy = dFdy(eqUv);
+    vec2 polDdx = dFdx(polUv);
+    vec2 polDdy = dFdy(polUv);
+    float polBlend = smoothstep(0.76, 0.90, abs(pObj.y));
+
+    vec2 matUv = polBlend > 0.5 ? polUv : eqUv;
+    vec2 matDdx = polBlend > 0.5 ? polDdx : eqDdx;
+    vec2 matDdy = polBlend > 0.5 ? polDdy : eqDdy;
+
+    float hexWeight = smoothstep(uHexStartDist, uHexEndDist, uCamDist);
+    vec4 physA = texture(uPhysA, vUv);
+    vec4 physB = texture(uPhysB, vUv);
+
+    SurfaceEval se = evaluatePlanetSurface(
+      uPlanetClass,
+      physA,
+      physB,
+      uGeoAlbedo,
+      uGeoPbr,
+      matUv,
+      matDdx,
+      matDdy,
+      hexWeight
+    );
+
+    vec3 macroN = texture(uNormalMap, vUv).rgb * 2.0 - 1.0;
+    float microStr = mix(0.45, 0.85, hexWeight);
+    vec3 pertN = normalize(
+      Ngeom
+      + T * (macroN.x * 0.85 + se.microNxy.x * microStr)
+      + B * (-macroN.y * 0.85 + se.microNxy.y * microStr)
+    );
+
+    vec3 lit;
+    float specStr = (1.0 - se.roughness);
+    if (uDayNight > 0.5) {
+      float ndl = dot(pertN, L);
+      float diff = smoothstep(-0.08, 0.95, ndl) * 1.38;
+      float hemi = 0.08 + 0.06 * pertN.y;
+      vec3 H = normalize(L + V);
+      float specPow = mix(14.0, 64.0, specStr);
+      float spec = pow(max(dot(pertN, H), 0.0), specPow) * specStr * max(ndl, 0.0);
+      lit = se.albedo * (uSunColor * diff + vec3(0.55, 0.65, 0.80) * hemi) * mix(0.68, 1.0, se.ao);
+      lit += uSunColor * spec * (se.isWater > 0.2 ? 0.55 : 0.14);
+    } else {
+      // Full bright 360° illumination (Luz Total)
+      float sun = max(dot(pertN, L), 0.0);
+      float fill = max(dot(pertN, Lfill), 0.0);
+      float top = 0.5 + 0.5 * pertN.y;
+      vec3 lightSum = uSunColor * (0.48 + sun * 0.66)
+        + vec3(0.84, 0.90, 0.98) * (0.28 + fill * 0.34)
+        + vec3(0.95, 0.97, 1.00) * (top * 0.22);
+      vec3 H = normalize(L + V);
+      float specPow = mix(16.0, 56.0, specStr);
+      float spec = pow(max(dot(pertN, H), 0.0), specPow) * specStr * 0.32;
+      lit = se.albedo * lightSum * mix(0.72, 1.0, se.ao);
+      lit += uSunColor * spec * (se.isWater > 0.2 ? 0.9 : 0.2);
+    }
+
+    float rimHaze = pow(1.0 - ndotv, 2.6) * 0.65 + 0.08;
+    vec3 finalRgb = applyOrbitalPost(lit, se.emissive, uAtmosColor, uAtmosDensity, rimHaze, uPostProcess);
+    fragColor = vec4(finalRgb, 1.0);
+    return;
+  }
+
+  // Analytical layer rendering (Elevation, Infrared, Water, Biomes, Tectonics, Territories, Atlas)
+  vec3 baseCol = texture(uBaseLayer, vUv).rgb;
+  vec3 macroN = texture(uNormalMap, vUv).rgb * 2.0 - 1.0;
+  vec3 pertN = normalize(Ngeom + T * (macroN.x * 0.5) + B * (-macroN.y * 0.5));
+  if (uAnalytical > 0.5) {
+    float ndl = max(dot(pertN, L), 0.0);
+    float gain = uDayNight > 0.5 ? (0.48 + ndl * 0.65) : (0.86 + ndl * 0.22);
+    fragColor = vec4(clamp(baseCol * gain, 0.0, 1.0), 1.0);
+  } else {
+    float ndl = max(dot(pertN, L), 0.0);
+    float fill = max(dot(pertN, Lfill), 0.0);
+    float gain = uDayNight > 0.5 ? (0.18 + ndl * 1.12) : (0.72 + ndl * 0.38 + fill * 0.24);
+    fragColor = vec4(clamp(baseCol * gain, 0.0, 1.0), 1.0);
+  }
+}
+`;
+
+// Clean FrontSide Fresnel atmospheric limb glow
 const LIMB_VERT = `
 varying vec3 vNormalView;
 varying vec3 vViewPos;
@@ -46,7 +210,6 @@ void main() {
 }
 `;
 
-// Soft outer horizon haze that fades smoothly out to zero at the silhouette edge
 const HAZE_FRAG = `
 uniform vec3 uColor;
 uniform float uIntensity;
@@ -59,29 +222,11 @@ void main() {
 }
 `;
 
-function atmosphereTint(cls: PlanetClass | undefined): { color: number; intensity: number } {
-  switch (cls) {
-    case 'terraformed':
-    case 'oceanic':
-    case 'supercontinent':
-      return { color: 0x6ea8e5, intensity: 0.9 };
-    case 'cold_habitable':
-      return { color: 0x8db8dc, intensity: 0.85 };
-    case 'mars_terraformed':
-      return { color: 0x9bb7d0, intensity: 0.58 };
-    case 'arid':
-      return { color: 0xc99c62, intensity: 0.5 };
-    case 'frozen':
-      return { color: 0xadc8de, intensity: 0.55 };
-    case 'volcanic':
-      return { color: 0xc87442, intensity: 0.72 };
-    case 'toxic':
-      return { color: 0xb5b874, intensity: 0.85 };
-    case 'barren':
-      return { color: 0x000000, intensity: 0.0 };
-    default:
-      return { color: 0x6ea8e5, intensity: 0.8 };
-  }
+function makePlaceholderTex(): THREE.DataTexture {
+  const data = new Uint8Array([128, 128, 255, 255]);
+  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function makeDataTexture(
@@ -141,12 +286,16 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
   layerRgba,
   heightmapRgba,
   normalmapRgba,
-  specularRgba,
+  specularRgba: _specularRgba,
   cloudsRgba,
+  physARgba,
+  physBRgba,
   texWidth,
   texHeight,
   layer,
   showClouds,
+  textureQuality,
+  orbitalPostProcess,
   stats,
   focusTarget,
   onHoverCoord,
@@ -155,14 +304,13 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [autoRotate, setAutoRotate] = useState(true);
-  // Default: full 360° bright illumination (Luz Total) so the whole planet is clearly visible
   const [dayNight, setDayNight] = useState(false);
   const [sunAngle, setSunAngle] = useState(42);
   const [sunTilt, setSunTilt] = useState(18);
-  // Gentle realistic relief scale (avoids jagged 8-bit spikes)
   const [reliefScale, setReliefScale] = useState(0.008);
   const [showAtmos, setShowAtmos] = useState(true);
   const [showGrid3D, setShowGrid3D] = useState(false);
+  const [atlasReady, setAtlasReady] = useState(false);
 
   const sceneRef = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -171,7 +319,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     controls: OrbitControls;
     planetGroup: THREE.Group;
     planetMesh: THREE.Mesh;
-    planetMat: THREE.MeshStandardMaterial;
+    planetMat: THREE.ShaderMaterial;
     cloudsMesh: THREE.Mesh;
     cloudsMat: THREE.MeshStandardMaterial;
     limbMesh: THREE.Mesh;
@@ -181,10 +329,15 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     gridLines: THREE.LineSegments;
     hemiLight: THREE.HemisphereLight;
     sunLight: THREE.DirectionalLight;
-    fillLight: THREE.DirectionalLight;
-    ambientLight: THREE.AmbientLight;
     raycaster: THREE.Raycaster;
     maxAniso: number;
+    geoAlbedoTex: THREE.DataArrayTexture | null;
+    geoPbrTex: THREE.DataArrayTexture | null;
+    baseTex: THREE.DataTexture | null;
+    heightTex: THREE.DataTexture | null;
+    normalTex: THREE.DataTexture | null;
+    physATex: THREE.DataTexture | null;
+    physBTex: THREE.DataTexture | null;
     targetCamPos: THREE.Vector3 | null;
   } | null>(null);
 
@@ -199,9 +352,8 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
-    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    renderer.toneMapping = THREE.NoToneMapping; // Tone mapping handled inside shared orbital post shader
+    const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
 
     const canvas = renderer.domElement;
     canvas.tabIndex = 0;
@@ -216,7 +368,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const camera = new THREE.PerspectiveCamera(
       38,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.1,
+      0.05,
       100,
     );
     camera.position.set(0, 0.5, 2.95);
@@ -225,7 +377,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     controls.enableDamping = true;
     controls.dampingFactor = 0.065;
     controls.enablePan = false;
-    controls.minDistance = 1.25;
+    controls.minDistance = 1.14;
     controls.maxDistance = 5.5;
     controls.autoRotate = true;
     controls.autoRotateSpeed = 0.42;
@@ -252,34 +404,51 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     });
     scene.add(new THREE.Points(starGeo, starMat));
 
-    // Studio 3-point lighting for full 360° visibility by default
+    // Lighting for clouds mesh
     const hemiLight = new THREE.HemisphereLight(0xf6f9ff, 0x8ea4bd, 1.35);
     scene.add(hemiLight);
     const sunLight = new THREE.DirectionalLight(0xfffaf2, 1.35);
     sunLight.position.set(4, 1.5, 4);
     scene.add(sunLight);
-    const fillLight = new THREE.DirectionalLight(0xdbe8f8, 0.72);
-    fillLight.position.set(-4, -1.2, -3.5);
-    scene.add(fillLight);
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.25);
-    scene.add(ambientLight);
 
     const planetGroup = new THREE.Group();
     scene.add(planetGroup);
 
-    const planetGeo = new THREE.SphereGeometry(1, 192, 96);
-    const planetMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.88,
-      metalness: 0.0,
-      normalScale: new THREE.Vector2(1.15, 1.15),
-      displacementScale: 0.008,
-      displacementBias: -0.004,
+    const placeholder = makePlaceholderTex();
+    const emptyArr = new THREE.DataArrayTexture(new Uint8Array(4), 1, 1, 1);
+    emptyArr.needsUpdate = true;
+
+    const planetGeo = new THREE.SphereGeometry(1, 224, 112);
+    const planetMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: PLANET_VERT,
+      fragmentShader: PLANET_FRAG,
+      uniforms: {
+        uHeightMap: { value: placeholder },
+        uReliefScale: { value: 0.008 },
+        uBaseLayer: { value: placeholder },
+        uPhysA: { value: placeholder },
+        uPhysB: { value: placeholder },
+        uNormalMap: { value: placeholder },
+        uGeoAlbedo: { value: emptyArr },
+        uGeoPbr: { value: emptyArr },
+        uUseRealSatellite: { value: 0.0 },
+        uAnalytical: { value: 0.0 },
+        uPlanetClass: { value: 1 },
+        uAtmosColor: { value: new THREE.Vector3(0.43, 0.66, 0.9) },
+        uAtmosDensity: { value: 0.6 },
+        uPostProcess: { value: 1.0 },
+        uDayNight: { value: 0.0 },
+        uSunDir: { value: new THREE.Vector3(0.6, 0.25, 0.75).normalize() },
+        uSunColor: { value: new THREE.Vector3(1.0, 0.98, 0.95) },
+        uCamDist: { value: 2.95 },
+        uHexStartDist: { value: 2.45 },
+        uHexEndDist: { value: 1.35 },
+      },
     });
     const planetMesh = new THREE.Mesh(planetGeo, planetMat);
     planetGroup.add(planetMesh);
 
-    // Subtle cloud layer hugging realistically close to surface
     const cloudsGeo = new THREE.SphereGeometry(1.012, 96, 48);
     const cloudsMat = new THREE.MeshStandardMaterial({
       transparent: true,
@@ -291,12 +460,10 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const cloudsMesh = new THREE.Mesh(cloudsGeo, cloudsMat);
     planetGroup.add(cloudsMesh);
 
-    // Optional lat/lon wireframe grid
     const gridLines = buildLatLonGrid(1.005);
     gridLines.visible = false;
     planetGroup.add(gridLines);
 
-    // Subtle FrontSide Fresnel atmospheric limb glow
     const limbGeo = new THREE.SphereGeometry(1.004, 96, 48);
     const limbMat = new THREE.ShaderMaterial({
       vertexShader: LIMB_VERT,
@@ -313,7 +480,6 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const limbMesh = new THREE.Mesh(limbGeo, limbMat);
     planetGroup.add(limbMesh);
 
-    // Delicate outer horizon haze fading cleanly to 0 at silhouette edge
     const hazeGeo = new THREE.SphereGeometry(1.032, 64, 32);
     const hazeMat = new THREE.ShaderMaterial({
       vertexShader: LIMB_VERT,
@@ -348,12 +514,34 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       gridLines,
       hemiLight,
       sunLight,
-      fillLight,
-      ambientLight,
       raycaster,
       maxAniso,
+      geoAlbedoTex: null,
+      geoPbrTex: null,
+      baseTex: null,
+      heightTex: null,
+      normalTex: null,
+      physATex: null,
+      physBTex: null,
       targetCamPos: null,
     };
+
+    let disposed = false;
+    loadGeoAtlasArrays()
+      .then((data) => {
+        if (disposed || !sceneRef.current) return;
+        const aniso = textureQuality === 'high' ? maxAniso : Math.min(4, maxAniso);
+        const { albedoTex, pbrTex } = createThreeGeoArrayTextures(data, aniso);
+        sceneRef.current.geoAlbedoTex = albedoTex;
+        sceneRef.current.geoPbrTex = pbrTex;
+        sceneRef.current.planetMat.uniforms.uGeoAlbedo.value = albedoTex;
+        sceneRef.current.planetMat.uniforms.uGeoPbr.value = pbrTex;
+        emptyArr.dispose();
+        setAtlasReady(true);
+      })
+      .catch(() => {
+        // Fallback keeps baseLayer visible
+      });
 
     const raycast = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
@@ -422,6 +610,9 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
           st.targetCamPos = null;
         }
       }
+      if (st) {
+        st.planetMat.uniforms.uCamDist.value = camera.position.length();
+      }
       controls.autoRotate = autoRotateRef.current;
       cloudsMesh.rotation.y += 0.00022;
       controls.update();
@@ -430,6 +621,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     animate();
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       ro.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
@@ -440,11 +632,16 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       canvas.removeEventListener('keydown', onKeyDown);
       controls.dispose();
       planetGeo.dispose();
-      planetMat.map?.dispose();
-      planetMat.normalMap?.dispose();
-      planetMat.displacementMap?.dispose();
-      planetMat.roughnessMap?.dispose();
       planetMat.dispose();
+      placeholder.dispose();
+      emptyArr.dispose();
+      sceneRef.current?.geoAlbedoTex?.dispose();
+      sceneRef.current?.geoPbrTex?.dispose();
+      sceneRef.current?.baseTex?.dispose();
+      sceneRef.current?.heightTex?.dispose();
+      sceneRef.current?.normalTex?.dispose();
+      sceneRef.current?.physATex?.dispose();
+      sceneRef.current?.physBTex?.dispose();
       cloudsGeo.dispose();
       cloudsMat.map?.dispose();
       cloudsMat.dispose();
@@ -466,70 +663,86 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
   useEffect(() => {
     const s = sceneRef.current;
     if (!s || !layerRgba || texWidth <= 0 || texHeight <= 0) return;
-    s.planetMat.map?.dispose();
-    const tex = makeDataTexture(layerRgba, texWidth, texHeight, s.maxAniso, true);
-    s.planetMat.map = tex;
-
-    const analytical =
-      layer === 'infrared' || layer === 'tectonics' || layer === 'territories' || layer === 'atlas';
-    if (analytical) {
-      s.planetMat.emissive.set(0xffffff);
-      s.planetMat.emissiveMap = tex;
-      s.planetMat.emissiveIntensity = dayNight ? 0.42 : 0.72;
-      s.planetMat.roughness = 0.92;
-    } else {
-      s.planetMat.emissive.set(0x000000);
-      s.planetMat.emissiveMap = null;
-      s.planetMat.emissiveIntensity = 0.0;
-      s.planetMat.roughness = layer === 'satellite' ? 0.95 : 0.88;
-    }
-    s.planetMat.needsUpdate = true;
-  }, [layerRgba, texWidth, texHeight, layer, dayNight]);
+    s.baseTex?.dispose();
+    const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
+    const tex = makeDataTexture(layerRgba, texWidth, texHeight, aniso, false);
+    s.baseTex = tex;
+    s.planetMat.uniforms.uBaseLayer.value = tex;
+  }, [layerRgba, texWidth, texHeight, textureQuality]);
 
   useEffect(() => {
     const s = sceneRef.current;
     if (!s || !heightmapRgba || texWidth <= 0 || texHeight <= 0) return;
-    s.planetMat.displacementMap?.dispose();
-    s.planetMat.displacementMap = makeDataTexture(heightmapRgba, texWidth, texHeight, s.maxAniso, false);
-    s.planetMat.needsUpdate = true;
+    s.heightTex?.dispose();
+    const tex = makeDataTexture(heightmapRgba, texWidth, texHeight, 2, false);
+    s.heightTex = tex;
+    s.planetMat.uniforms.uHeightMap.value = tex;
   }, [heightmapRgba, texWidth, texHeight]);
 
   useEffect(() => {
     const s = sceneRef.current;
     if (!s || !normalmapRgba || texWidth <= 0 || texHeight <= 0) return;
-    s.planetMat.normalMap?.dispose();
-    s.planetMat.normalMap = makeDataTexture(normalmapRgba, texWidth, texHeight, s.maxAniso, false);
-    s.planetMat.needsUpdate = true;
-  }, [normalmapRgba, texWidth, texHeight]);
+    s.normalTex?.dispose();
+    const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
+    const tex = makeDataTexture(normalmapRgba, texWidth, texHeight, aniso, false);
+    s.normalTex = tex;
+    s.planetMat.uniforms.uNormalMap.value = tex;
+  }, [normalmapRgba, texWidth, texHeight, textureQuality]);
 
   useEffect(() => {
     const s = sceneRef.current;
-    if (!s) return;
-    s.planetMat.displacementScale = reliefScale;
-    s.planetMat.displacementBias = -reliefScale * 0.48;
-    s.cloudsMesh.scale.setScalar(1.0 + reliefScale * 0.45);
-  }, [reliefScale]);
+    if (!s || !physARgba || texWidth <= 0 || texHeight <= 0) return;
+    s.physATex?.dispose();
+    const tex = makeDataTexture(physARgba, texWidth, texHeight, 2, false);
+    s.physATex = tex;
+    s.planetMat.uniforms.uPhysA.value = tex;
+  }, [physARgba, texWidth, texHeight]);
 
   useEffect(() => {
     const s = sceneRef.current;
-    if (!s || !specularRgba || texWidth <= 0 || texHeight <= 0) return;
-    s.planetMat.roughnessMap?.dispose();
-    s.planetMat.roughnessMap =
-      layer === 'satellite' ? makeDataTexture(specularRgba, texWidth, texHeight, s.maxAniso, false) : null;
-    s.planetMat.needsUpdate = true;
-  }, [specularRgba, texWidth, texHeight, layer]);
+    if (!s || !physBRgba || texWidth <= 0 || texHeight <= 0) return;
+    s.physBTex?.dispose();
+    const tex = makeDataTexture(physBRgba, texWidth, texHeight, 2, false);
+    s.physBTex = tex;
+    s.planetMat.uniforms.uPhysB.value = tex;
+  }, [physBRgba, texWidth, texHeight]);
 
   useEffect(() => {
     const s = sceneRef.current;
     if (!s || !cloudsRgba || texWidth <= 0 || texHeight <= 0) return;
     s.cloudsMat.map?.dispose();
-    s.cloudsMat.map = makeDataTexture(cloudsRgba, texWidth, texHeight, s.maxAniso, true);
+    const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
+    s.cloudsMat.map = makeDataTexture(cloudsRgba, texWidth, texHeight, aniso, true);
     s.cloudsMat.needsUpdate = true;
-  }, [cloudsRgba, texWidth, texHeight]);
+  }, [cloudsRgba, texWidth, texHeight, textureQuality]);
 
+  // Sync shader mode & texture quality uniforms
   useEffect(() => {
     const s = sceneRef.current;
     if (!s) return;
+    const useReal =
+      layer === 'satellite' && Boolean(physARgba && physBRgba && normalmapRgba && atlasReady);
+    const analytical =
+      layer === 'infrared' || layer === 'tectonics' || layer === 'territories' || layer === 'atlas';
+    const atmos = getAtmosphereVisual(stats?.planetClass, stats?.surfacePressureAtm);
+
+    s.planetMat.uniforms.uUseRealSatellite.value = useReal ? 1.0 : 0.0;
+    s.planetMat.uniforms.uAnalytical.value = analytical ? 1.0 : 0.0;
+    s.planetMat.uniforms.uPlanetClass.value = planetClassToInt(stats?.planetClass);
+    s.planetMat.uniforms.uAtmosColor.value.set(atmos.color[0], atmos.color[1], atmos.color[2]);
+    s.planetMat.uniforms.uAtmosDensity.value = atmos.density;
+    s.planetMat.uniforms.uPostProcess.value = orbitalPostProcess ? 1.0 : 0.0;
+    s.planetMat.uniforms.uHexStartDist.value = textureQuality === 'high' ? 2.55 : 1.78;
+    s.planetMat.uniforms.uHexEndDist.value = textureQuality === 'high' ? 1.38 : 1.22;
+
+    if (s.geoAlbedoTex && s.geoPbrTex) {
+      const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
+      s.geoAlbedoTex.anisotropy = aniso;
+      s.geoPbrTex.anisotropy = aniso;
+      s.geoAlbedoTex.needsUpdate = true;
+      s.geoPbrTex.needsUpdate = true;
+    }
+
     const allowClouds =
       showClouds &&
       layer !== 'infrared' &&
@@ -539,20 +752,38 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       stats?.planetClass !== 'barren';
     s.cloudsMesh.visible = allowClouds;
 
-    const tint = atmosphereTint(stats?.planetClass);
     const atten = layer === 'infrared' || layer === 'tectonics' || layer === 'atlas' ? 0.2 : 1.0;
-    s.limbMat.uniforms.uColor.value.setHex(tint.color);
-    s.limbMat.uniforms.uIntensity.value = tint.intensity * atten;
-    s.hazeMat.uniforms.uColor.value.setHex(tint.color);
-    s.hazeMat.uniforms.uIntensity.value = tint.intensity * atten;
-    const atmosVisible = showAtmos && tint.intensity > 0.01;
+    const cHex = new THREE.Color(atmos.color[0], atmos.color[1], atmos.color[2]);
+    s.limbMat.uniforms.uColor.value.copy(cHex);
+    s.limbMat.uniforms.uIntensity.value = atmos.density * 1.15 * atten;
+    s.hazeMat.uniforms.uColor.value.copy(cHex);
+    s.hazeMat.uniforms.uIntensity.value = atmos.density * 1.15 * atten;
+    const atmosVisible = showAtmos && atmos.density > 0.01;
     s.limbMesh.visible = atmosVisible;
     s.hazeMesh.visible = atmosVisible;
 
     s.gridLines.visible = showGrid3D;
-    // Gentle axial tilt for natural orientation
     s.planetGroup.rotation.z = THREE.MathUtils.degToRad((stats?.axialTiltDeg ?? 0) * 0.55);
-  }, [showClouds, showAtmos, showGrid3D, layer, stats]);
+  }, [
+    showClouds,
+    showAtmos,
+    showGrid3D,
+    layer,
+    stats,
+    physARgba,
+    physBRgba,
+    normalmapRgba,
+    atlasReady,
+    textureQuality,
+    orbitalPostProcess,
+  ]);
+
+  useEffect(() => {
+    const s = sceneRef.current;
+    if (!s) return;
+    s.planetMat.uniforms.uReliefScale.value = reliefScale;
+    s.cloudsMesh.scale.setScalar(1.0 + reliefScale * 0.45);
+  }, [reliefScale]);
 
   useEffect(() => {
     const s = sceneRef.current;
@@ -560,30 +791,23 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const az = THREE.MathUtils.degToRad(sunAngle);
     const el = THREE.MathUtils.degToRad(sunTilt);
     const r = 5.5;
-    s.sunLight.position.set(
-      Math.cos(el) * Math.cos(az) * r,
-      Math.sin(el) * r,
-      Math.cos(el) * Math.sin(az) * r,
-    );
-    s.fillLight.position.set(-s.sunLight.position.x, -s.sunLight.position.y * 0.5, -s.sunLight.position.z);
+    const sx = Math.cos(el) * Math.cos(az) * r;
+    const sy = Math.sin(el) * r;
+    const sz = Math.cos(el) * Math.sin(az) * r;
+    s.sunLight.position.set(sx, sy, sz);
+    s.planetMat.uniforms.uSunDir.value.set(sx, sy, sz).normalize();
+    s.planetMat.uniforms.uDayNight.value = dayNight ? 1.0 : 0.0;
 
     if (dayNight) {
       s.hemiLight.intensity = 0.2;
       s.sunLight.intensity = 2.4;
-      s.fillLight.intensity = 0.08;
-      s.ambientLight.intensity = 0.14;
     } else {
-      // Full bright 360° illumination so the entire planet is clearly readable
       s.hemiLight.intensity = 1.35;
       s.sunLight.intensity = 1.35;
-      s.fillLight.intensity = 0.72;
-      s.ambientLight.intensity = 0.25;
     }
-    if (stats?.star?.colorHex) {
-      s.sunLight.color.set(stats.star.colorHex);
-    } else {
-      s.sunLight.color.set(0xfffaf2);
-    }
+    const c = new THREE.Color(stats?.star?.colorHex || '#fffaf2');
+    s.sunLight.color.copy(c);
+    s.planetMat.uniforms.uSunColor.value.set(c.r, c.g, c.b);
   }, [sunAngle, sunTilt, dayNight, stats]);
 
   useEffect(() => {
@@ -591,7 +815,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     if (!s || !focusTarget) return;
     const phi = THREE.MathUtils.degToRad(90 - focusTarget.lat);
     const theta = THREE.MathUtils.degToRad(focusTarget.lon + 180);
-    const dist = 2.35;
+    const dist = 2.15;
     const pos = new THREE.Vector3(
       -dist * Math.sin(phi) * Math.cos(theta),
       dist * Math.cos(phi),

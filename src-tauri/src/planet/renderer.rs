@@ -1209,6 +1209,188 @@ pub fn render_heightmap_rgba(grid: &PlanetGrid) -> Vec<u8> {
     out
 }
 
+/// Packed GPU physical field A (RGBA8, sent once per planet):
+///   R = sqrt coastline-precise elevation (< 128 underwater, >= 128 land)
+///   G = temperature normalized linearly from [-90°C..+90°C]
+///   B = moisture [0..1]
+///   A = slope + erosion rock exposure [0..1]
+pub fn render_phys_a_rgba(grid: &PlanetGrid) -> Vec<u8> {
+    let w = grid.width as usize;
+    let h = grid.height as usize;
+
+    let rows: Vec<Vec<u8>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            let mut row = Vec::with_capacity(w * 4);
+            for x in 0..w {
+                let idx = y * w + x;
+                let xm = (x + w - 1) % w;
+                let xp = (x + 1) % w;
+
+                let elev = grid.elevation_m[idx];
+                let e_enc = if elev < 0.0 {
+                    0.5 - 0.5 * ((-elev / 7000.0).clamp(0.0, 1.0)).sqrt()
+                } else {
+                    0.5 + 0.5 * ((elev / 9000.0).clamp(0.0, 1.0)).sqrt()
+                };
+                // Keep exact coastline separation at byte boundary 128
+                let r = if elev < 0.0 {
+                    ((e_enc * 255.0).round() as i32).clamp(0, 127) as u8
+                } else {
+                    ((e_enc * 255.0).round() as i32).clamp(128, 255) as u8
+                };
+
+                let t_enc = ((grid.temperature_c[idx] + 90.0) / 180.0).clamp(0.0, 1.0);
+                let m_enc = grid.moisture[idx].clamp(0.0, 1.0);
+
+                let dx_m = grid.elevation_m[y * w + xp] - grid.elevation_m[y * w + xm];
+                let dy_m = grid.elevation_m[yp * w + x] - grid.elevation_m[ym * w + x];
+                let slope_mag = ((dx_m * dx_m + dy_m * dy_m).sqrt() / 1480.0).clamp(0.0, 1.4);
+                let er = grid.erosion[idx];
+                let rock_exp = (slope_mag * 0.72 + er * 0.42).clamp(0.0, 1.0);
+
+                row.push(r);
+                row.push((t_enc * 255.0).clamp(0.0, 255.0) as u8);
+                row.push((m_enc * 255.0).clamp(0.0, 255.0) as u8);
+                row.push((rock_exp * 255.0).clamp(0.0, 255.0) as u8);
+            }
+            row
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(w * h * 4);
+    for r in rows {
+        out.extend(r);
+    }
+    out
+}
+
+/// Fast ocean sediment plume diffusion seeded from coastal river mouths.
+fn compute_sediment_plumes(grid: &PlanetGrid) -> Vec<f32> {
+    let w = grid.width as usize;
+    let h = grid.height as usize;
+    let mut plume = vec![0.0f32; w * h];
+    if !grid.stats.planet_class.has_liquid_water() {
+        return plume;
+    }
+
+    for y in 0..h {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        for x in 0..w {
+            let idx = y * w + x;
+            if grid.elevation_m[idx] >= 0.0 {
+                continue;
+            }
+            let xm = (x + w - 1) % w;
+            let xp = (x + 1) % w;
+            let mut max_mouth = 0.0f32;
+            for &(nx, ny) in &[(xm, y), (xp, y), (x, ym), (x, yp)] {
+                let nidx = ny * w + nx;
+                if grid.elevation_m[nidx] >= 0.0 && grid.river_flow[nidx] > 0.50 {
+                    let strength = ((grid.river_flow[nidx] - 0.50) / 0.42).clamp(0.0, 1.0);
+                    if strength > max_mouth {
+                        max_mouth = strength;
+                    }
+                }
+            }
+            if max_mouth > 0.0 {
+                plume[idx] = max_mouth;
+            }
+        }
+    }
+
+    let mut next = plume.clone();
+    for _pass in 0..4 {
+        for y in 0..h {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            for x in 0..w {
+                let idx = y * w + x;
+                let e = grid.elevation_m[idx];
+                if e >= 0.0 {
+                    next[idx] = 0.0;
+                    continue;
+                }
+                let xm = (x + w - 1) % w;
+                let xp = (x + 1) % w;
+                let cur = plume[idx];
+                let sum = plume[y * w + xm]
+                    + plume[y * w + xp]
+                    + plume[ym * w + x]
+                    + plume[yp * w + x];
+                let diffused = sum * 0.235;
+                let depth_damp = if e < -1200.0 { 0.72 } else { 0.94 };
+                next[idx] = cur.max(diffused * depth_damp).clamp(0.0, 1.0);
+            }
+        }
+        std::mem::swap(&mut plume, &mut next);
+    }
+
+    plume
+}
+
+/// Packed GPU physical field B (RGBA8, sent once per planet):
+///   R = volcanism [0..1]
+///   G = land: river_flow [0..1] | ocean: coastal river sediment plume [0..1]
+///   B = ice/snow mask matching Rust climate physics [0..1]
+///   A = land: hydraulic erosion [0..1] | ocean: coastal_shelf [0..1]
+pub fn render_phys_b_rgba(grid: &PlanetGrid) -> Vec<u8> {
+    let w = grid.width as usize;
+    let h = grid.height as usize;
+    let sediment = compute_sediment_plumes(grid);
+
+    let rows: Vec<Vec<u8>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            let mut row = Vec::with_capacity(w * 4);
+            for x in 0..w {
+                let idx = y * w + x;
+                let xm = (x + w - 1) % w;
+                let xp = (x + 1) % w;
+
+                let elev = grid.elevation_m[idx];
+                let temp = grid.temperature_c[idx];
+                let cont = grid.continentality[idx];
+                let near_land = grid.coastal_shelf[idx];
+                let volc = grid.volcanism[idx].clamp(0.0, 1.0);
+
+                let (g_val, ice_val, a_val) = if elev < 0.0 {
+                    let si = super::climate::sea_ice_factor(temp, cont, near_land, 0.0);
+                    (sediment[idx].clamp(0.0, 1.0), si, near_land.clamp(0.0, 1.0))
+                } else {
+                    let dx_m = grid.elevation_m[y * w + xp] - grid.elevation_m[y * w + xm];
+                    let dy_m = grid.elevation_m[yp * w + x] - grid.elevation_m[ym * w + x];
+                    let slope = ((dx_m * dx_m + dy_m * dy_m).sqrt() / 1480.0) * 1.68;
+                    let snow_t = smoothstep(-2.5, -10.5, temp)
+                        .max(smoothstep(3350.0, 4650.0, elev - slope * 520.0));
+                    (
+                        grid.river_flow[idx].clamp(0.0, 1.0),
+                        snow_t.clamp(0.0, 1.0),
+                        grid.erosion[idx].clamp(0.0, 1.0),
+                    )
+                };
+
+                row.push((volc * 255.0).clamp(0.0, 255.0) as u8);
+                row.push((g_val * 255.0).clamp(0.0, 255.0) as u8);
+                row.push((ice_val * 255.0).clamp(0.0, 255.0) as u8);
+                row.push((a_val * 255.0).clamp(0.0, 255.0) as u8);
+            }
+            row
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(w * h * 4);
+    for r in rows {
+        out.extend(r);
+    }
+    out
+}
+
 pub fn render_specular_rgba(grid: &PlanetGrid) -> Vec<u8> {
     let has_water = grid.stats.planet_class.has_liquid_water();
     let mut out = Vec::with_capacity(grid.elevation_m.len() * 4);

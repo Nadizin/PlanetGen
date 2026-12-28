@@ -772,4 +772,32 @@ mod tests {
         // Kepler's law: higher star mass at same 1 AU -> shorter orbital period
         assert!(hot.stats.orbital_period_days < cool.stats.orbital_period_days);
     }
+
+    #[test]
+    fn aux_physical_field_textures_valid() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        let pa = renderer::render_phys_a_rgba(&grid);
+        let pb = renderer::render_phys_b_rgba(&grid);
+        assert_eq!(pa.len(), 256 * 128 * 4);
+        assert_eq!(pb.len(), 256 * 128 * 4);
+
+        let mut water_ok = 0u64;
+        let mut land_ok = 0u64;
+        for (i, &e) in grid.elevation_m.iter().enumerate() {
+            let r = pa[i * 4];
+            if e < 0.0 {
+                assert!(r < 128, "underwater pixel encoded as >=128: elev={} r={}", e, r);
+                water_ok += 1;
+            } else {
+                assert!(r >= 128, "land pixel encoded as <128: elev={} r={}", e, r);
+                land_ok += 1;
+            }
+        }
+        assert!(water_ok > 1000 && land_ok > 1000);
+    }
 }
