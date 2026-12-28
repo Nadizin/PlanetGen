@@ -74,6 +74,14 @@ export interface StarInfo {
   inHabitableZone: boolean;
 }
 
+export interface WindVector {
+  lat: number;
+  lon: number;
+  u: number;
+  v: number;
+  moisture: number;
+}
+
 export interface HotspotInfo {
   id: number;
   name: string;
@@ -187,6 +195,7 @@ export interface PlanetStats {
   territories: TerritoryInfo[];
   cities: CityInfo[];
   hotspots: HotspotInfo[];
+  windField: WindVector[];
   star: StarInfo;
 }
 
@@ -211,6 +220,9 @@ export interface PointInspection {
   territoryName: string | null;
   hotspotName: string | null;
   riverFlow: number;
+  windDirLabel: string;
+  windSpeedKmh: number;
+  orographicEffect: number;
 }
 
 export interface GenerateResult {

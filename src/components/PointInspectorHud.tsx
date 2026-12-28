@@ -72,9 +72,20 @@ export const PointInspectorHud: React.FC<PointInspectorHudProps> = ({
           <span className="text-[#6c7785] text-[10px]">Placa #{data.plateId}</span>
           <div className="text-[#e6ebf1] font-medium truncate">{data.plateType}</div>
         </div>
+        <div className="col-span-2">
+          <span className="text-[#6c7785] text-[10px]">Vento predominante</span>
+          <div className="text-[#e6ebf1] font-medium font-mono-data">
+            {data.windDirLabel} ({Math.round(data.windSpeedKmh)} km/h)
+          </div>
+        </div>
       </div>
 
-      {(data.territoryName || data.hotspotName || data.volcanism > 0.35 || data.riverFlow > 0.56) && (
+      {(data.territoryName ||
+        data.hotspotName ||
+        data.volcanism > 0.35 ||
+        data.riverFlow > 0.56 ||
+        data.orographicEffect > 0.22 ||
+        data.orographicEffect < -0.22) && (
         <div className="mt-1.5 pt-1.5 border-t border-[#2a313b] flex flex-wrap gap-1.5 text-[10px]">
           {data.territoryName && (
             <span className="px-1.5 py-0.5 rounded-sm bg-[#1c2128] border border-[#2a313b] text-[#e6ebf1] truncate max-w-full">
@@ -84,6 +95,16 @@ export const PointInspectorHud: React.FC<PointInspectorHudProps> = ({
           {data.hotspotName && (
             <span className="px-1.5 py-0.5 rounded-sm bg-[#c78d46]/20 border border-[#c78d46]/50 text-[#f2c88b] truncate max-w-full">
               Hotspot: {data.hotspotName}
+            </span>
+          )}
+          {data.orographicEffect > 0.22 && !data.isWater && (
+            <span className="px-1.5 py-0.5 rounded-sm bg-[#4f8cc9]/20 border border-[#4f8cc9]/50 text-[#9bd0f8]">
+              Chuva orográfica
+            </span>
+          )}
+          {data.orographicEffect < -0.22 && !data.isWater && (
+            <span className="px-1.5 py-0.5 rounded-sm bg-[#c78d46]/18 border border-[#c78d46]/45 text-[#e8be86]">
+              Sombra de chuva
             </span>
           )}
           {data.volcanism > 0.35 && (

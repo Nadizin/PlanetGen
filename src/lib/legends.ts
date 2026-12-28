@@ -51,13 +51,13 @@ export function getLayerLegend(layer: MapLayer, stats: PlanetStats | null): Lege
 
     case 'water':
       return {
-        title: 'Água, Umidade & Rios',
-        subtitle: 'Profundidade oceânica e umidade continental',
+        title: 'Água, Ventos & Hidrologia',
+        subtitle: 'Precipitação (mm/ano), ventos, chuva orográfica e rios',
         gradient:
-          'linear-gradient(90deg, #051230 0%, #167cbc 34%, #4ad2e8 46%, #945c34 52%, #c4a862 66%, #68ae86 80%, #1848a8 100%)',
-        minLabel: 'Fossa / Seco',
-        midLabel: 'Costa / Médio',
-        maxLabel: 'Úmido / Rio',
+          'linear-gradient(90deg, #051230 0%, #167cbc 34%, #4ad2e8 46%, #9c683e 52%, #c2a66a 66%, #629e76 80%, #164498 100%)',
+        minLabel: 'Sombra / Seco',
+        midLabel: 'Moderado',
+        maxLabel: 'Orográfico / Rio',
       };
 
     case 'biomes':
@@ -99,7 +99,7 @@ export function getLayerLegend(layer: MapLayer, stats: PlanetStats | null): Lege
     case 'atlas':
       return {
         title: 'Planisfério (Mapa-Múndi)',
-        subtitle: 'Atlas físico-político clássico',
+        subtitle: 'Atlas físico (litoral, relevo e rios)',
         swatches: [
           { color: '#2a5e96', label: 'Oceano profundo' },
           { color: '#7fb3d8', label: 'Plataforma costeira' },

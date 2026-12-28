@@ -34,6 +34,7 @@ interface Map2DCanvasProps {
   showClouds: boolean;
   showGrid: boolean;
   showLabels: boolean;
+  showWind: boolean;
   textureQuality: TextureQuality;
   orbitalPostProcess: boolean;
   stats: PlanetStats | null;
@@ -260,11 +261,11 @@ void main() {
     float sun = max(dot(n, sunDir), 0.0);
     float fill = max(dot(n, fillDir), 0.0);
 
-    float shade = clamp((0.46 + sun * 0.68 + fill * 0.20) * mix(0.62, 1.0, se.ao), 0.34, 1.32);
+    float shade = clamp((0.36 + sun * 0.60 + fill * 0.16) * mix(0.62, 1.0, se.ao), 0.28, 1.24);
     // Subtle warm sun + cool sky fill on land/ice; cleaner reflection on open water
     vec3 lightTint = mix(
       vec3(shade * (1.0 + sun * 0.055), shade, shade * (1.0 + (1.0 - sun) * 0.05)),
-      vec3(0.88 + 0.14 * shade),
+      vec3(0.84 + 0.16 * shade),
       se.isWater
     );
     vec3 lit = se.albedo * lightTint;
@@ -276,7 +277,7 @@ void main() {
       lit += vec3(0.16, 0.20, 0.24) * spec * se.isWater * (1.0 - se.roughness);
     }
 
-    float viewHaze = 0.22 + (1.0 - se.isWater) * 0.10;
+    float viewHaze = 0.06 + (1.0 - se.isWater) * 0.04;
     vec3 finalRgb = applyOrbitalPost(lit, se.emissive, u_atmosColor, u_atmosDensity, viewHaze, u_postProcess);
     mapCol = vec4(finalRgb, 1.0);
   } else {
@@ -355,6 +356,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   showClouds,
   showGrid,
   showLabels,
+  showWind,
   textureQuality,
   orbitalPostProcess,
   stats,
@@ -806,6 +808,48 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
       }
     }
 
+    // 3c. Wind & Moisture Flow Arrows on Water & Hydrology layer (Tab 4)
+    if (layer === 'water' && showWind && stats?.windField && stats.windField.length > 0) {
+      const wrapOffsets =
+        projection === 'equirectangular' || projection === 'mercator' ? [-2, 0, 2] : [0];
+      const arrowScale = Math.max(9, Math.min(20, 11 + v.zoom * 2.2));
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = 'round';
+      for (const wv of stats.windField) {
+        const mag = Math.hypot(wv.u, wv.v);
+        if (mag < 0.08) continue;
+        const n = forwardProject(wv.lat, wv.lon, projection);
+        if (!n) continue;
+        const len = Math.min(1.15, Math.max(0.38, mag)) * arrowScale;
+        const dx = (wv.u / mag) * len;
+        const dy = (-wv.v / mag) * len; // screen Y points down
+        const ang = Math.atan2(dy, dx);
+        const head = Math.max(3.2, len * 0.32);
+
+        const m = Math.max(0, Math.min(1, wv.moisture));
+        const r = Math.round(217 + (125 - 217) * m);
+        const g = Math.round(160 + (211 - 160) * m);
+        const b = Math.round(91 + (252 - 91) * m);
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.78)`;
+
+        for (const ox of wrapOffsets) {
+          const s = normToScreen(n.nx + ox, n.ny, cssW, cssH, v);
+          if (s.x < -18 || s.x > cssW + 18 || s.y < -18 || s.y > cssH + 18) continue;
+          const x0 = s.x - dx * 0.45;
+          const y0 = s.y - dy * 0.45;
+          const x1 = s.x + dx * 0.55;
+          const y1 = s.y + dy * 0.55;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x1 - head * Math.cos(ang - 0.52), y1 - head * Math.sin(ang - 0.52));
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x1 - head * Math.cos(ang + 0.52), y1 - head * Math.sin(ang + 0.52));
+          ctx.stroke();
+        }
+      }
+    }
+
     // 4. Hover / Pinned Coordinate Markers
     const drawMarker = (coord: { lat: number; lon: number }, pinned: boolean) => {
       const n = forwardProject(coord.lat, coord.lon, projection);
@@ -833,6 +877,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     showClouds,
     showGrid,
     showLabels,
+    showWind,
     stats,
     normToScreen,
     pinnedCoord,
@@ -1117,7 +1162,11 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
       return;
     }
 
-    if (view.zoom < 1.65) {
+    const borderLayer = layer === 'territories' || layer === 'atlas';
+    const lodDrop = borderLayer ? 1.12 : 1.65;
+    const lodStart = borderLayer ? 1.18 : 1.85;
+
+    if (view.zoom < lodDrop) {
       if (tileStateRef.current.active) {
         tileStateRef.current.active = false;
         tileStateRef.current.reqId += 1;
@@ -1128,7 +1177,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
       return;
     }
 
-    if (view.zoom < 1.85) {
+    if (view.zoom < lodStart) {
       return;
     }
 

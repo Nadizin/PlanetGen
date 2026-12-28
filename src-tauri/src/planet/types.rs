@@ -173,6 +173,16 @@ pub struct StarInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindVector {
+    pub lat: f32,
+    pub lon: f32,
+    pub u: f32,
+    pub v: f32,
+    pub moisture: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HotspotInfo {
     pub id: u16,
     pub name: String,
@@ -382,6 +392,7 @@ pub struct PlanetStats {
     pub territories: Vec<TerritoryInfo>,
     pub cities: Vec<CityInfo>,
     pub hotspots: Vec<HotspotInfo>,
+    pub wind_field: Vec<WindVector>,
     pub star: StarInfo,
 }
 
@@ -408,6 +419,9 @@ pub struct PointInspection {
     pub territory_name: Option<String>,
     pub hotspot_name: Option<String>,
     pub river_flow: f32,
+    pub wind_dir_label: String,
+    pub wind_speed_kmh: f32,
+    pub orographic_effect: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -418,6 +432,9 @@ pub struct PlanetGrid {
     pub elevation_m: Vec<f32>,
     pub temperature_c: Vec<f32>,
     pub moisture: Vec<f32>,
+    pub wind_u: Vec<f32>,
+    pub wind_v: Vec<f32>,
+    pub orographic_effect: Vec<f32>,
     pub continentality: Vec<f32>,
     pub coastal_shelf: Vec<f32>,
     pub biome_id: Vec<u8>,

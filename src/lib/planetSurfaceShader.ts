@@ -230,9 +230,9 @@ MatSample sampleMatAdaptive(
 vec3 tintPhoto(vec3 photoRgb, vec3 targetColor, float strength) {
   float lum = dot(photoRgb, vec3(0.2126, 0.7152, 0.0722));
   // Preserve photographic micro-contrast around neutral mid-tone (~0.56)
-  float contrast = clamp(0.45 + (lum - 0.56) * 1.15 + 0.55, 0.28, 1.55);
+  float contrast = clamp(0.92 + (lum - 0.56) * 1.10, 0.32, 1.42);
   vec3 tinted = targetColor * contrast;
-  return mix(photoRgb * targetColor * 1.65, tinted, strength);
+  return mix(photoRgb * targetColor * 1.38, tinted, strength);
 }
 
 MatSample blendTop2(MatSample a, MatSample b, float t) {
@@ -412,32 +412,32 @@ SurfaceEval evaluatePlanetSurface(
   float rockW = clamp(max(altRock * 0.82, smoothstep(0.30, 0.78, rockExp)), 0.0, 1.0);
   float coastW = hasWater ? (1.0 - smoothstep(0.0, 110.0, elev)) : 0.0;
 
-  // 100% continuous biome tint (zero hard thresholds anywhere on land)
-  vec3 sandWarm = isMars ? vec3(0.66, 0.40, 0.27) : vec3(0.76, 0.65, 0.47);
-  vec3 sandCool = isMars ? vec3(0.55, 0.36, 0.26) : vec3(0.62, 0.56, 0.45);
+  // 100% continuous biome tint (richer Blue Marble contrast, zero hard thresholds)
+  vec3 sandWarm = isMars ? vec3(0.58, 0.33, 0.21) : vec3(0.68, 0.54, 0.35);
+  vec3 sandCool = isMars ? vec3(0.46, 0.30, 0.21) : vec3(0.50, 0.44, 0.34);
   vec3 sandCol = mix(sandCool, sandWarm, smoothstep(6.0, 24.0, temp));
 
-  vec3 meadow = vec3(0.38, 0.48, 0.27);
-  vec3 savanna = vec3(0.58, 0.53, 0.32);
+  vec3 meadow = vec3(0.28, 0.39, 0.19);
+  vec3 savanna = vec3(0.48, 0.43, 0.23);
   vec3 plainCol = mix(meadow, savanna, smoothstep(16.0, 27.0, temp));
   if (isMars) {
-    plainCol = mix(plainCol, vec3(0.52, 0.38, 0.27), 0.52);
+    plainCol = mix(plainCol, vec3(0.44, 0.31, 0.21), 0.54);
   } else if (isArid) {
-    plainCol = mix(sandCol, plainCol, 0.48);
+    plainCol = mix(sandCol, plainCol, 0.45);
   }
 
-  vec3 boreal = vec3(0.18, 0.29, 0.21);
-  vec3 tempFor = vec3(0.18, 0.34, 0.21);
-  vec3 tropFor = vec3(0.12, 0.28, 0.16);
+  vec3 boreal = vec3(0.11, 0.22, 0.15);
+  vec3 tempFor = vec3(0.10, 0.25, 0.14);
+  vec3 tropFor = vec3(0.06, 0.20, 0.10);
   vec3 forestCol = mix(mix(boreal, tempFor, smoothstep(4.0, 14.0, temp)), tropFor, smoothstep(18.0, 26.0, temp));
 
-  vec3 tundraCol = vec3(0.46, 0.46, 0.39);
+  vec3 tundraCol = vec3(0.35, 0.36, 0.30);
   float tundraT = 1.0 - smoothstep(-2.0, 6.5, temp);
 
-  vec3 shoreCol = mix(vec3(0.70, 0.63, 0.48), vec3(0.50, 0.52, 0.39), smoothstep(0.24, 0.56, m));
+  vec3 shoreCol = mix(vec3(0.58, 0.50, 0.36), vec3(0.38, 0.41, 0.29), smoothstep(0.24, 0.56, m));
   vec3 rockCol = isMars
-    ? vec3(0.48, 0.30, 0.22)
-    : mix(vec3(0.36, 0.34, 0.31), vec3(0.50, 0.47, 0.43), smoothstep(1600.0, 3800.0, elev));
+    ? vec3(0.38, 0.23, 0.17)
+    : mix(vec3(0.24, 0.22, 0.20), vec3(0.38, 0.35, 0.32), smoothstep(1600.0, 3800.0, elev));
 
   vec3 biomeCol = mix(sandCol, plainCol, smoothstep(0.14, 0.48, m));
   float forestBlend = smoothstep(0.42, 0.80, m) * smoothstep(0.0, 7.0, temp);
@@ -540,16 +540,16 @@ vec3 applyOrbitalPost(
   vec3 col = litColor + emissive;
   if (postEnabled > 0.5) {
     // Subtle atmospheric aerial perspective scaled by planet pressure (zero on Barren)
-    float haze = clamp(viewHaze * atmosDensity * 0.24, 0.0, 0.32);
-    col = mix(col, atmosColor * 0.92 + col * 0.22, haze);
+    float haze = clamp(viewHaze * atmosDensity * 0.16, 0.0, 0.24);
+    col = mix(col, atmosColor * 0.90 + col * 0.22, haze);
     // Light Sentinel-2 / Blue Marble color grading: cool shadows, subtly warm highlights
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     vec3 cool = vec3(0.95, 0.99, 1.05);
     vec3 warm = vec3(1.03, 1.01, 0.97);
     col *= mix(cool, warm, smoothstep(0.15, 0.78, lum));
-    // Slight desaturation of hyper-vivid greens for satellite realism
-    col = mix(vec3(lum), col, 0.93);
-    col = acesFilmic(col * 1.08);
+    // Preserve clear biome color separation
+    col = mix(vec3(lum), col, 1.02);
+    col = acesFilmic(col * 0.96);
   } else {
     col = clamp(col, 0.0, 1.0);
   }

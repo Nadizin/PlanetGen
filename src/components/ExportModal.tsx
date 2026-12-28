@@ -17,6 +17,7 @@ interface ExportModalProps {
   defaultClouds: boolean;
   defaultGrid: boolean;
   defaultLabels: boolean;
+  defaultWind: boolean;
   defaultPostProcess: boolean;
   textureQuality: TextureQuality;
   exporting: boolean;
@@ -45,6 +46,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   defaultClouds,
   defaultGrid,
   defaultLabels,
+  defaultWind,
   defaultPostProcess,
   textureQuality,
   exporting,
@@ -59,6 +61,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [includeClouds, setIncludeClouds] = useState(defaultClouds);
   const [includeGrid, setIncludeGrid] = useState(defaultGrid);
   const [includeLabels, setIncludeLabels] = useState(defaultLabels);
+  const [includeWind, setIncludeWind] = useState(defaultWind);
   const [orbitalPostProcess, setOrbitalPostProcess] = useState(defaultPostProcess);
 
   useEffect(() => {
@@ -69,6 +72,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setIncludeClouds(defaultClouds);
     setIncludeGrid(defaultGrid);
     setIncludeLabels(defaultLabels);
+    setIncludeWind(defaultWind);
     setOrbitalPostProcess(defaultPostProcess);
   }, [
     open,
@@ -78,6 +82,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     defaultClouds,
     defaultGrid,
     defaultLabels,
+    defaultWind,
     defaultPostProcess,
   ]);
 
@@ -257,6 +262,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               />
               <span className="text-[#e6ebf1]">Incluir nomes, territórios e hotspots</span>
             </label>
+            {layer === 'water' && (
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeWind}
+                  onChange={(e) => setIncludeWind(e.target.checked)}
+                  className="accent-[#4f8cc9]"
+                />
+                <span className="text-[#e6ebf1]">Incluir setas de direção do vento</span>
+              </label>
+            )}
             {showPostOption && (
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
@@ -294,6 +310,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   includeClouds: cloudsSupported && includeClouds,
                   includeGrid,
                   includeLabels,
+                  includeWind: layer === 'water' && includeWind,
                   orbitalPostProcess,
                   textureQuality,
                 })

@@ -6,6 +6,7 @@ import {
   Cloud,
   Grid,
   Tag,
+  Wind,
   Download,
   Copy,
   Check,
@@ -34,6 +35,7 @@ interface TopBarProps {
   showClouds: boolean;
   showGrid: boolean;
   showLabels: boolean;
+  showWind: boolean;
   leftOpen: boolean;
   rightOpen: boolean;
   generating: boolean;
@@ -44,6 +46,7 @@ interface TopBarProps {
   onToggleClouds: () => void;
   onToggleGrid: () => void;
   onToggleLabels: () => void;
+  onToggleWind: () => void;
   onToggleLeft: () => void;
   onToggleRight: () => void;
   onRandomize: () => void;
@@ -61,6 +64,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   showClouds,
   showGrid,
   showLabels,
+  showWind,
   leftOpen,
   rightOpen,
   generating,
@@ -71,6 +75,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleClouds,
   onToggleGrid,
   onToggleLabels,
+  onToggleWind,
   onToggleLeft,
   onToggleRight,
   onRandomize,
@@ -262,6 +267,21 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
 
+          {viewMode === '2d' && layer === 'water' && (
+            <button
+              onClick={onToggleWind}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-sm text-xs border transition-colors ${
+                showWind
+                  ? 'bg-[#1c2128] border-[#4f8cc9]/60 text-[#e6ebf1]'
+                  : 'border-transparent text-[#6c7785] hover:text-[#95a0ae]'
+              }`}
+              title="Mostrar ou ocultar setas de direção do vento e chuva"
+            >
+              <Wind className="w-3.5 h-3.5" />
+              Ventos
+            </button>
+          )}
+
           {viewMode === '2d' && (
             <select
               value={projection}
@@ -290,6 +310,21 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Cloud className="w-3.5 h-3.5" />
             Nuvens
           </button>
+
+          {viewMode === '2d' && layer === 'water' && (
+            <button
+              onClick={onToggleWind}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-sm text-xs border transition-colors ${
+                showWind
+                  ? 'bg-[#1c2128] border-[#4f8cc9]/60 text-[#e6ebf1]'
+                  : 'border-transparent text-[#6c7785] hover:text-[#95a0ae]'
+              }`}
+              title="Mostrar ou ocultar setas de direção do vento e chuva"
+            >
+              <Wind className="w-3.5 h-3.5" />
+              Ventos
+            </button>
+          )}
 
           {viewMode === '2d' && (
             <>

@@ -471,13 +471,23 @@ fn base_territory_color(
     let yp = (y + 1).min(h - 1);
 
     let mut diff_count = 0.0f32;
+    let mut is_coast = false;
     for &(nx, ny) in &[(xm, y), (xp, y), (x, ym), (x, yp)] {
         let ntid = grid.territory_id[ny * w + nx] as usize;
         if ntid != 0 && ntid != tid {
             diff_count += 1.0;
         }
+        if grid.elevation_m[ny * w + nx] < 0.0 {
+            is_coast = true;
+        }
     }
-    let border_alpha = (diff_count * 0.45).clamp(0.0, 0.85);
+    let border_alpha = if diff_count > 0.0 {
+        (diff_count * 0.58).clamp(0.0, 0.94)
+    } else if is_coast && grid.stats.planet_class.has_liquid_water() {
+        0.58
+    } else {
+        0.0
+    };
     (terr_colors[tid], border_alpha)
 }
 
@@ -585,9 +595,10 @@ fn sample_territory_smooth(
         [128, 128, 128]
     };
 
-    // Crisp anti-aliased dark border where two territories meet (now works with fixed descending smoothstep!)
-    let border_strength = if count >= 2 && second_w > 0.05 {
-        smoothstep(0.80, 0.50, dominance)
+    // Crisp constant-screen-width dark border at ALL zoom levels (no fading/thinning)
+    let edge_hi = (0.50 + 0.40 / (zoom * 0.42).max(1.0)).clamp(0.56, 0.88);
+    let border_strength = if count >= 2 && second_w > 0.04 {
+        smoothstep(edge_hi, 0.50, dominance)
     } else {
         0.0
     };
@@ -745,11 +756,11 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                             [218, 230, 240]
                         } else {
                             const MOIST_RAMP: &[(f32, [u8; 3])] = &[
-                                (0.00, [148, 102, 66]),
-                                (0.28, [188, 168, 110]),
-                                (0.50, [106, 158, 126]),
-                                (0.74, [52, 126, 162]),
-                                (1.00, [32, 76, 148]),
+                                (0.00, [156, 104, 62]),
+                                (0.26, [194, 166, 106]),
+                                (0.50, [98, 158, 118]),
+                                (0.74, [36, 126, 174]),
+                                (1.00, [22, 68, 152]),
                             ];
                             let mut col = sample_gradient(MOIST_RAMP, moist);
                             let s = 0.85 + 0.16 * shade;
@@ -816,7 +827,7 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                                 (col[2] as f32 * tint[2]).clamp(0.0, 255.0) as u8,
                             ];
                             if border_a > 0.02 {
-                                col = lerp_rgb(col, [18, 22, 28], border_a);
+                                col = lerp_rgb(col, [12, 16, 22], border_a);
                             } else if elev > 0.0 && river > 0.62 && has_water {
                                 col = lerp_rgb(col, [44, 114, 166], 0.50);
                             }
@@ -834,29 +845,27 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                             col
                         } else {
                             let base = atlas_land_color(elev, temp);
-                            let soft_shade = 0.86 + 0.17 * shade;
+                            let soft_shade = 0.84 + 0.20 * shade;
                             let mut col = [
                                 (base[0] as f32 * soft_shade).clamp(0.0, 255.0) as u8,
                                 (base[1] as f32 * soft_shade).clamp(0.0, 255.0) as u8,
                                 (base[2] as f32 * soft_shade).clamp(0.0, 255.0) as u8,
                             ];
-                            if elev > 0.0 && river > 0.54 && has_water {
-                                let rt = smoothstep(0.54, 0.84, river);
-                                col = lerp_rgb(col, [58, 122, 178], 0.55 + rt * 0.4);
+                            // Subtle natural contour dividers for plateaus and cordilleras
+                            if (elev > 980.0 && elev < 1030.0) || (elev > 2470.0 && elev < 2530.0) {
+                                col = lerp_rgb(col, [96, 78, 62], 0.24);
+                            }
+                            if elev > 0.0 && river > 0.52 && has_water {
+                                let rt = smoothstep(0.52, 0.84, river);
+                                col = lerp_rgb(col, [42, 108, 168], 0.58 + rt * 0.38);
                             }
                             let is_coast = has_water
-                                && (grid.elevation_m[y * w + xp] <= 0.0
-                                    || grid.elevation_m[y * w + xm] <= 0.0
-                                    || grid.elevation_m[yp * w + x] <= 0.0
-                                    || grid.elevation_m[ym * w + x] <= 0.0);
+                                && (grid.elevation_m[y * w + xp] < 0.0
+                                    || grid.elevation_m[y * w + xm] < 0.0
+                                    || grid.elevation_m[yp * w + x] < 0.0
+                                    || grid.elevation_m[ym * w + x] < 0.0);
                             if is_coast {
-                                col = lerp_rgb(col, [61, 90, 115], 0.62);
-                            } else if grid.stats.territory_count > 0 && grid.is_border[idx] {
-                                // Subtle dashed-like political boundary for physical-political wall-map look
-                                let dash = (x + y) % 3 != 0;
-                                if dash {
-                                    col = lerp_rgb(col, [75, 59, 54], 0.46);
-                                }
+                                col = lerp_rgb(col, [38, 66, 94], 0.80);
                             }
                             col
                         }
@@ -1006,11 +1015,11 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                             sample_gradient(WATER_DEPTH, t)
                         } else {
                             const MOIST_RAMP: &[(f32, [u8; 3])] = &[
-                                (0.00, [148, 102, 66]),
-                                (0.28, [188, 168, 110]),
-                                (0.50, [106, 158, 126]),
-                                (0.74, [52, 126, 162]),
-                                (1.00, [32, 76, 148]),
+                                (0.00, [156, 104, 62]),
+                                (0.26, [194, 166, 106]),
+                                (0.50, [98, 158, 118]),
+                                (0.74, [36, 126, 174]),
+                                (1.00, [22, 68, 152]),
                             ];
                             let mut col = sample_gradient(MOIST_RAMP, moist);
                             let s = 0.86 + 0.15 * shade;
@@ -1075,7 +1084,7 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                                 col = lerp_rgb(ocean, col, coast_blend);
                             }
                             if border_a > 0.02 {
-                                col = lerp_rgb(col, [18, 22, 28], border_a * 0.92);
+                                col = lerp_rgb(col, [12, 16, 22], border_a * 0.96);
                             } else if elev > 0.0 && river > 0.58 && has_water {
                                 col = lerp_rgb(col, [44, 114, 166], 0.55);
                             }
@@ -1092,28 +1101,29 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                             col
                         } else {
                             let base = atlas_land_color(elev, temp);
-                            let soft_shade = 0.86 + 0.17 * shade;
+                            let soft_shade = 0.84 + 0.20 * shade;
                             let mut col = [
                                 (base[0] as f32 * soft_shade).clamp(0.0, 255.0) as u8,
                                 (base[1] as f32 * soft_shade).clamp(0.0, 255.0) as u8,
                                 (base[2] as f32 * soft_shade).clamp(0.0, 255.0) as u8,
                             ];
+                            // Subtle natural elevation contours for plateaus & cordilleras
+                            if (elev > 980.0 && elev < 1030.0) || (elev > 2470.0 && elev < 2530.0) {
+                                col = lerp_rgb(col, [96, 78, 62], 0.24);
+                            }
                             if has_water && elev < 16.0 {
                                 let ocean = atlas_ocean_color(-20.0);
                                 let cb = smoothstep(-12.0, 16.0, elev);
                                 col = lerp_rgb(ocean, col, cb);
-                                if elev > -6.0 && elev < 10.0 {
-                                    col = lerp_rgb(col, [61, 90, 115], 0.52);
-                                }
-                            } else if elev > 0.0 && river > 0.52 && has_water {
-                                let rt = smoothstep(0.52, 0.84, river);
-                                col = lerp_rgb(col, [58, 122, 178], 0.55 + rt * 0.4);
+                            } else if elev > 0.0 && river > 0.50 && has_water {
+                                let rt = smoothstep(0.50, 0.82, river);
+                                col = lerp_rgb(col, [42, 108, 168], 0.58 + rt * 0.38);
                             }
-                            if grid.stats.territory_count > 0 {
-                                let (_, border_a) = sample_territory_smooth(grid, u, v, p, zoom, &terr_colors);
-                                if border_a > 0.08 && (x + y) % 4 != 0 {
-                                    col = lerp_rgb(col, [75, 59, 54], border_a * 0.52);
-                                }
+                            let is_coast = has_water
+                                && elev >= 0.0
+                                && (elev_xp < 0.0 || elev_xm < 0.0 || elev_yp < 0.0 || elev_ym < 0.0);
+                            if is_coast {
+                                col = lerp_rgb(col, [38, 66, 94], 0.80);
                             }
                             col
                         }

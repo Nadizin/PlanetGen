@@ -217,6 +217,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         territories: terr.territories,
         cities: terr.cities,
         hotspots: tect.hotspots,
+        wind_field: clim.wind_field,
         star: clim.star,
     };
 
@@ -227,6 +228,9 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         elevation_m: tect.elevation_m,
         temperature_c: clim.temperature_c,
         moisture: clim.moisture,
+        wind_u: clim.wind_u,
+        wind_v: clim.wind_v,
+        orographic_effect: clim.orographic_effect,
         continentality: clim.continentality,
         coastal_shelf: clim.coastal_shelf,
         biome_id: clim.biome_id,
@@ -311,6 +315,27 @@ pub fn inspect_point(grid: &PlanetGrid, lat: f32, lon: f32) -> PointInspection {
         }
     });
 
+    let wu = grid.wind_u[idx];
+    let wv = grid.wind_v[idx];
+    let wind_speed_kmh = (wu * wu + wv * wv).sqrt() * 38.0;
+    let wind_dir_label = if wind_speed_kmh < 2.0 {
+        "Calmo".to_string()
+    } else {
+        // Angle toward where wind blows (u: +E, v: +N)
+        let deg = wv.atan2(wu).to_degrees().rem_euclid(360.0);
+        let dir = match ((deg + 22.5) / 45.0) as usize % 8 {
+            0 => "O → L",
+            1 => "SO → NE",
+            2 => "S → N",
+            3 => "SE → NO",
+            4 => "L → O",
+            5 => "NE → SO",
+            6 => "N → S",
+            _ => "NO → SE",
+        };
+        dir.to_string()
+    };
+
     PointInspection {
         lat: lat_c,
         lon: lon_c,
@@ -332,6 +357,9 @@ pub fn inspect_point(grid: &PlanetGrid, lat: f32, lon: f32) -> PointInspection {
         territory_name,
         hotspot_name,
         river_flow: grid.river_flow[idx],
+        wind_dir_label,
+        wind_speed_kmh,
+        orographic_effect: grid.orographic_effect[idx],
     }
 }
 
@@ -799,5 +827,22 @@ mod tests {
             }
         }
         assert!(water_ok > 1000 && land_ok > 1000);
+    }
+
+    #[test]
+    fn wind_and_orographic_rain_populated() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        assert!(!grid.stats.wind_field.is_empty());
+        for wv in &grid.stats.wind_field {
+            assert!(wv.u.is_finite() && wv.v.is_finite() && wv.moisture.is_finite());
+        }
+        let pt = inspect_point(&grid, 15.0, 20.0);
+        assert!(pt.wind_speed_kmh.is_finite() && !pt.wind_dir_label.is_empty());
+        assert!(pt.orographic_effect.is_finite());
     }
 }

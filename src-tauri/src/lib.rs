@@ -19,6 +19,7 @@ struct PlanetStore {
     current: Option<PlanetGrid>,
     history: Vec<SavedPlanetEntry>,
     next_id: u64,
+    export_buf: Option<(u32, u32, Vec<u8>)>,
 }
 
 pub struct AppState(Mutex<PlanetStore>);
@@ -225,6 +226,114 @@ fn save_binary_file_b64(file_path: String, data_b64: String) -> Result<String, S
 }
 
 #[tauri::command]
+fn export_tiled_start(
+    state: State<'_, AppState>,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if width == 0 || height == 0 || width > 16384 || height > 8192 {
+        return Err(format!("Dimensões inválidas para exportação: {width}x{height}"));
+    }
+    let total = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "Overflow ao alocar buffer de exportação".to_string())?;
+    let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
+    store.export_buf = Some((width, height, vec![0u8; total]));
+    Ok(())
+}
+
+#[tauri::command]
+fn export_tiled_chunk(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let parse_hdr = |name: &str| -> Result<u32, String> {
+        request
+            .headers()
+            .get(name)
+            .ok_or_else(|| format!("Header ausente: {name}"))?
+            .to_str()
+            .map_err(|_| format!("Header inválido: {name}"))?
+            .parse::<u32>()
+            .map_err(|_| format!("Valor numérico inválido em {name}"))
+    };
+    let tx = parse_hdr("x-tile-x")? as usize;
+    let ty = parse_hdr("x-tile-y")? as usize;
+    let tw = parse_hdr("x-tile-w")? as usize;
+    let th = parse_hdr("x-tile-h")? as usize;
+
+    let raw = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b.as_slice(),
+        _ => return Err("Corpo binário esperado em export_tiled_chunk".to_string()),
+    };
+    if raw.len() != tw * th * 4 {
+        return Err(format!(
+            "Tamanho de bloco inesperado: {} (esperado {})",
+            raw.len(),
+            tw * th * 4
+        ));
+    }
+
+    let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
+    let (bw, bh, buf) = store
+        .export_buf
+        .as_mut()
+        .ok_or_else(|| "Buffer de exportação não inicializado".to_string())?;
+    let bw = *bw as usize;
+    let bh = *bh as usize;
+    if tx + tw > bw || ty + th > bh {
+        return Err("Bloco fora dos limites do buffer de exportação".to_string());
+    }
+    let row_bytes = tw * 4;
+    for r in 0..th {
+        let src_off = r * row_bytes;
+        let dst_off = ((ty + r) * bw + tx) * 4;
+        buf[dst_off..dst_off + row_bytes].copy_from_slice(&raw[src_off..src_off + row_bytes]);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn export_tiled_finish(
+    state: State<'_, AppState>,
+    file_path: String,
+    format: String,
+) -> Result<String, String> {
+    let (w, h, data) = {
+        let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
+        store
+            .export_buf
+            .take()
+            .ok_or_else(|| "Buffer de exportação não encontrado".to_string())?
+    };
+
+    let rgba = image::RgbaImage::from_raw(w, h, data)
+        .ok_or_else(|| "Falha ao montar imagem final".to_string())?;
+    let mut out_bytes = Vec::new();
+    match format.as_str() {
+        "png" => {
+            rgba.write_to(&mut std::io::Cursor::new(&mut out_bytes), image::ImageFormat::Png)
+                .map_err(|e| format!("Falha ao codificar PNG: {e}"))?;
+        }
+        "jpeg" | "jpg" => {
+            let rgb = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_bytes, 92);
+            enc.encode(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+                .map_err(|e| format!("Falha ao codificar JPEG: {e}"))?;
+        }
+        "webp" => {
+            rgba.write_to(&mut std::io::Cursor::new(&mut out_bytes), image::ImageFormat::WebP)
+                .map_err(|e| format!("Falha ao codificar WebP: {e}"))?;
+        }
+        other => return Err(format!("Formato não suportado: {other}")),
+    }
+
+    std::fs::write(&file_path, out_bytes).map_err(|e| format!("Falha ao salvar imagem: {e}"))?;
+    Ok(file_path)
+}
+
+#[tauri::command]
 fn export_layer_png(
     state: State<'_, AppState>,
     layer: MapLayer,
@@ -274,6 +383,7 @@ pub fn run() {
         current: None,
         history: Vec::new(),
         next_id: 1,
+        export_buf: None,
     };
     tauri::Builder::default()
         .manage(AppState(Mutex::new(store)))
@@ -287,6 +397,9 @@ pub fn run() {
             inspect_point,
             export_layer_png,
             save_binary_file_b64,
+            export_tiled_start,
+            export_tiled_chunk,
+            export_tiled_finish,
             get_history,
         ])
         .run(tauri::generate_context!())

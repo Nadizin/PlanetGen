@@ -6,6 +6,10 @@ use super::types::*;
 pub struct ClimateOutput {
     pub temperature_c: Vec<f32>,
     pub moisture: Vec<f32>,
+    pub wind_u: Vec<f32>,
+    pub wind_v: Vec<f32>,
+    pub orographic_effect: Vec<f32>,
+    pub wind_field: Vec<WindVector>,
     pub continentality: Vec<f32>,
     pub coastal_shelf: Vec<f32>,
     pub biome_id: Vec<u8>,
@@ -545,125 +549,280 @@ fn classify_biome(
     }
 }
 
-/// Computes moisture advection from oceans across zonal wind belts with orographic rain shadow.
+/// Computes 2D planetary wind vectors `(u, v)` from 3-cell Coriolis circulation
+/// (Hadley trade winds, Ferrel westerlies, Polar easterlies), Rossby meanders, and ridge deflection.
+fn compute_wind_field(
+    width: u32,
+    height: u32,
+    elevation_m: &[f32],
+    rotation_period_hours: f32,
+    seed: u64,
+) -> (Vec<f32>, Vec<f32>) {
+    let w = width as usize;
+    let h = height as usize;
+    let rot_scale = (24.0 / rotation_period_hours.clamp(6.0, 120.0)).powf(0.18).clamp(0.75, 1.30);
+    let rossby_seed = seed ^ 0x8a1f_33cc_5b7e_9911;
+
+    let rows: Vec<(Vec<f32>, Vec<f32>)> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let v_n = (y as f32 + 0.5) / (h as f32);
+            let lat = 90.0 - v_n * 180.0;
+            let abs_lat = lat.abs();
+            let hemi = if lat >= 0.0 { 1.0f32 } else { -1.0f32 };
+            let eff_lat = (abs_lat * rot_scale).min(90.0);
+
+            // Base zonal (u: +east, -west) and meridional (v: +north, -south) 3-cell winds
+            let (base_u, base_v) = if eff_lat < 30.0 {
+                // Hadley cell: trade winds E->W converging toward Equator
+                let s = (eff_lat / 30.0) * std::f32::consts::PI;
+                let strength = (0.35 + 0.65 * s.sin()).clamp(0.25, 1.0);
+                (-0.88 * strength, -0.34 * hemi * strength)
+            } else if eff_lat < 60.0 {
+                // Ferrel cell: westerlies W->E flowing poleward
+                let s = ((eff_lat - 30.0) / 30.0) * std::f32::consts::PI;
+                let strength = (0.32 + 0.68 * s.sin()).clamp(0.25, 1.0);
+                (0.95 * strength, 0.24 * hemi * strength)
+            } else {
+                // Polar cell: polar easterlies E->W equatorward
+                let s = ((eff_lat - 60.0) / 30.0) * std::f32::consts::PI;
+                let strength = (0.28 + 0.58 * s.sin()).clamp(0.2, 0.9);
+                (-0.68 * strength, -0.22 * hemi * strength)
+            };
+
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            let mut ru = Vec::with_capacity(w);
+            let mut rv = Vec::with_capacity(w);
+
+            for x in 0..w {
+                let u_n = (x as f32 + 0.5) / (w as f32);
+                let lon = u_n * 360.0 - 180.0;
+                let p = lat_lon_to_vec3(lat, lon);
+                let rossby = fbm3(p, rossby_seed, 2, 3.2, 2.0, 0.5);
+                let xm = (x + w - 1) % w;
+                let xp = (x + 1) % w;
+
+                // Subtle topographic steering away from steep mountain walls
+                let de_dx = (elevation_m[y * w + xp].max(0.0) - elevation_m[y * w + xm].max(0.0)) / 3600.0;
+                let de_dy = (elevation_m[ym * w + x].max(0.0) - elevation_m[yp * w + x].max(0.0)) / 3600.0;
+
+                let wu = (base_u + rossby * 0.26 - de_dx * 0.24).clamp(-1.4, 1.4);
+                let wv = (base_v + rossby * 0.22 - de_dy * 0.24).clamp(-1.1, 1.1);
+                ru.push(wu);
+                rv.push(wv);
+            }
+            (ru, rv)
+        })
+        .collect();
+
+    let mut wind_u = Vec::with_capacity(w * h);
+    let mut wind_v = Vec::with_capacity(w * h);
+    for (ru, rv) in rows {
+        wind_u.extend(ru);
+        wind_v.extend(rv);
+    }
+    (wind_u, wind_v)
+}
+
+#[inline]
+fn sample_bilinear_wrap(field: &[f32], w: usize, h: usize, fx: f32, fy: f32) -> f32 {
+    let x0 = fx.floor() as isize;
+    let y0 = fy.floor() as isize;
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let ix0 = x0.rem_euclid(w as isize) as usize;
+    let ix1 = (x0 + 1).rem_euclid(w as isize) as usize;
+    let iy0 = y0.clamp(0, (h - 1) as isize) as usize;
+    let iy1 = (y0 + 1).clamp(0, (h - 1) as isize) as usize;
+    let a = field[iy0 * w + ix0] + (field[iy0 * w + ix1] - field[iy0 * w + ix0]) * tx;
+    let b = field[iy1 * w + ix0] + (field[iy1 * w + ix1] - field[iy1 * w + ix0]) * tx;
+    a + (b - a) * ty
+}
+
+/// 2D semi-Lagrangian moisture advection along `(wind_u, wind_v)` with orographic lift (barlavento)
+/// and sharp leeward rain shadows (sotavento). Returns `(moisture, orographic_effect)`.
+#[allow(clippy::too_many_arguments)]
 fn simulate_moisture(
     width: u32,
     height: u32,
     elevation_m: &[f32],
     temperature_c: &[f32],
+    wind_u: &[f32],
+    wind_v: &[f32],
     planet_class: PlanetClass,
     moisture_mult: f32,
     seed: u64,
-) -> Vec<f32> {
+) -> (Vec<f32>, Vec<f32>) {
     let w = width as usize;
     let h = height as usize;
     if !planet_class.has_liquid_water() {
-        return vec![0.02; w * h];
+        return (vec![0.02; w * h], vec![0.0; w * h]);
     }
 
     let base_scale = match planet_class {
         PlanetClass::Oceanic => 1.25,
-        PlanetClass::Arid => 0.42,
-        PlanetClass::Frozen => 0.55,
-        PlanetClass::MarsTerraformed => 0.85,
+        PlanetClass::Arid => 0.44,
+        PlanetClass::Frozen => 0.56,
+        PlanetClass::MarsTerraformed => 0.88,
         _ => 1.0,
     } * moisture_mult.clamp(0.25, 2.0);
 
     let noise_seed = seed ^ 0x6789_abcd_ef01_2345;
+    let step_cells = (w as f32 / 256.0).clamp(1.2, 4.0);
 
-    let rows: Vec<Vec<f32>> = (0..height)
-        .into_par_iter()
-        .map(|y| {
-            let v = (y as f32 + 0.5) / (height as f32);
-            let lat = 90.0 - v * 180.0;
-            let abs_lat = lat.abs();
-
-            // ITCZ (equatorial rain belt), subtropical dry belt (~26°), mid-lat storm track (~52°)
-            let itcz = (-(abs_lat / 14.0).powi(2)).exp() * 0.42;
-            let sub_dry = (-((abs_lat - 26.0) / 11.0).powi(2)).exp() * 0.36;
-            let mid_wet = (-((abs_lat - 52.0) / 14.0).powi(2)).exp() * 0.25;
-            let lat_belt = (0.48 + itcz - sub_dry + mid_wet).clamp(0.12, 1.0);
-
-            // Prevailing wind direction: trade winds blow E->W (step = -1), westerlies W->E (+1), polar E->W (-1)
-            let wind_dir: isize = if abs_lat < 30.0 || abs_lat > 62.0 { -1 } else { 1 };
-
-            let row_offset = (y as usize) * w;
-            let mut m_row = vec![0.0f32; w];
-
-            // Wrap twice so moisture advected across the ±180° meridian stays seamless
-            let mut vapor = 0.85f32;
-            let mut prev_elev = elevation_m[row_offset].max(0.0);
-            for step in 0..(w * 2) {
-                let ix = if wind_dir > 0 {
-                    step % w
-                } else {
-                    (w * 2 - 1 - step) % w
-                };
-                let idx = row_offset + ix;
-                let elev = elevation_m[idx];
-                let temp = temperature_c[idx];
-
-                if elev < 0.0 {
-                    let evap = ((temp + 12.0) / 42.0).clamp(0.18, 1.15);
-                    vapor = (vapor + 0.14 * evap).min(1.0);
-                    prev_elev = 0.0;
-                } else {
-                    let climb = (elev - prev_elev).max(0.0);
-                    let orographic_drop = (climb / 1400.0).clamp(0.0, 0.35);
-                    let precip = (0.018 + orographic_drop * 0.65) * vapor;
-                    vapor = (vapor - precip).max(0.06);
-                    prev_elev = elev;
-                }
-
-                if step >= w {
-                    let lon = ((ix as f32 + 0.5) / (width as f32)) * 360.0 - 180.0;
-                    let p = lat_lon_to_vec3(lat, lon);
-                    let weather_n = fbm3(p, noise_seed, 3, 4.2, 2.0, 0.5) * 0.18;
-                    let val = (vapor * 0.72 + lat_belt * 0.34 + weather_n) * base_scale;
-                    m_row[ix] = val.clamp(0.0, 1.0);
-                }
+    // Initialize vapor over oceans proportional to evaporation, drier over land
+    let mut vapor: Vec<f32> = (0..(w * h))
+        .map(|i| {
+            if elevation_m[i] < 0.0 {
+                ((temperature_c[i] + 12.0) / 42.0).clamp(0.22, 1.0)
+            } else {
+                0.35
             }
-            m_row
         })
         .collect();
+    let mut next_vapor = vec![0.0f32; w * h];
+    let mut oro_effect = vec![0.0f32; w * h];
+    let mut precip_acc = vec![0.0f32; w * h];
 
-    let mut out = Vec::with_capacity(w * h);
-    for r in rows {
-        out.extend(r);
+    // Iterative 2D upwind advection along actual 2D wind field
+    let passes = 20;
+    for pass in 0..passes {
+        let is_last = pass == passes - 1;
+        let out_rows: Vec<(Vec<f32>, Vec<f32>, Vec<f32>)> = (0..h)
+            .into_par_iter()
+            .map(|y| {
+                let mut nv_row = vec![0.0f32; w];
+                let mut oe_row = vec![0.0f32; w];
+                let mut pr_row = vec![0.0f32; w];
+                let row_off = y * w;
+                for x in 0..w {
+                    let idx = row_off + x;
+                    let elev = elevation_m[idx];
+                    let temp = temperature_c[idx];
+                    let wu = wind_u[idx];
+                    let wv = wind_v[idx];
+
+                    let up_x = x as f32 - wu * step_cells;
+                    let up_y = (y as f32 + wv * step_cells).clamp(0.0, (h - 1) as f32);
+
+                    let up_v = sample_bilinear_wrap(&vapor, w, h, up_x, up_y);
+                    let up_e = sample_bilinear_wrap(elevation_m, w, h, up_x, up_y).max(0.0);
+
+                    if elev < 0.0 {
+                        let evap = ((temp + 12.0) / 40.0).clamp(0.20, 1.15);
+                        nv_row[x] = (up_v + 0.24 * evap).clamp(0.18, 1.0);
+                        oe_row[x] = 0.0;
+                        pr_row[x] = 0.0;
+                    } else {
+                        let climb = elev - up_e;
+                        if climb > 45.0 {
+                            // Windward / Barlavento: forced lift dumps heavy orographic rain & drains vapor
+                            let lift = ((climb - 45.0) / 760.0).clamp(0.0, 1.0);
+                            let oro_drop = (lift * 0.62 * up_v).min(up_v * 0.80);
+                            nv_row[x] = (up_v - oro_drop - 0.025).clamp(0.04, 1.0);
+                            if is_last {
+                                oe_row[x] = (lift * up_v * 1.45).clamp(0.0, 1.0);
+                                pr_row[x] = oro_drop * 1.55;
+                            }
+                        } else if climb < -45.0 {
+                            // Leeward / Sotavento: dry descending air creates crisp rain shadow
+                            let drop = ((-climb - 45.0) / 900.0).clamp(0.0, 1.0);
+                            nv_row[x] = (up_v * (1.0 - 0.22 * drop) - 0.015).clamp(0.04, 1.0);
+                            if is_last {
+                                oe_row[x] = (-drop * (0.45 + 0.55 * (1.0 - up_v))).clamp(-1.0, 0.0);
+                                pr_row[x] = -drop * 0.22;
+                            }
+                        } else {
+                            // Flat terrain: gradual rainout inland
+                            let rainout = 0.022 * up_v;
+                            nv_row[x] = (up_v - rainout).clamp(0.04, 1.0);
+                            if is_last {
+                                // Carry subtle rain-shadow indicator when air arrived parched over high land
+                                oe_row[x] = if up_e > 1000.0 && up_v < 0.28 {
+                                    -((0.28 - up_v) / 0.28).clamp(0.0, 0.75)
+                                } else {
+                                    0.0
+                                };
+                                pr_row[x] = rainout * 1.1;
+                            }
+                        }
+                    }
+                }
+                (nv_row, oe_row, pr_row)
+            })
+            .collect();
+
+        for (y, (nr, oer, prr)) in out_rows.into_iter().enumerate() {
+            let off = y * w;
+            next_vapor[off..off + w].copy_from_slice(&nr);
+            if is_last {
+                oro_effect[off..off + w].copy_from_slice(&oer);
+                precip_acc[off..off + w].copy_from_slice(&prr);
+            }
+        }
+        std::mem::swap(&mut vapor, &mut next_vapor);
     }
 
-    // Smooth moisture across latitudes & longitudes (eliminates 1D wind-row streaking)
-    let mut tmp = vec![0.0f32; w * h];
-    let radius = (h / 42).clamp(3, 12);
-    for _pass in 0..3 {
-        // Vertical diffusion
-        tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            let y0 = y.saturating_sub(radius);
-            let y1 = (y + radius).min(h - 1);
-            let inv = 1.0 / ((y1 - y0 + 1) as f32);
-            for x in 0..w {
-                let mut sum = 0.0f32;
-                for yy in y0..=y1 {
-                    sum += out[yy * w + x];
-                }
-                row[x] = sum * inv;
-            }
-        });
-        // Horizontal wrap diffusion
-        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            let base = y * w;
-            let inv = 1.0 / ((radius * 2 + 1) as f32);
-            for x in 0..w {
-                let mut sum = 0.0f32;
-                for dx in -(radius as isize)..=(radius as isize) {
-                    let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
-                    sum += tmp[base + nx];
-                }
-                row[x] = sum * inv;
-            }
-        });
-    }
+    // Combine advected vapor, ITCZ/subtropical/mid-lat rain belts, and orographic rain/shadow
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let v_n = (y as f32 + 0.5) / (h as f32);
+        let lat = 90.0 - v_n * 180.0;
+        let abs_lat = lat.abs();
+        let itcz = (-(abs_lat / 14.0).powi(2)).exp() * 0.36;
+        let sub_dry = (-((abs_lat - 26.0) / 11.0).powi(2)).exp() * 0.34;
+        let mid_wet = (-((abs_lat - 52.0) / 14.0).powi(2)).exp() * 0.22;
+        let lat_belt = (0.44 + itcz - sub_dry + mid_wet).clamp(0.10, 1.0);
+        let off = y * w;
+        for x in 0..w {
+            let idx = off + x;
+            let lon = ((x as f32 + 0.5) / (w as f32)) * 360.0 - 180.0;
+            let p = lat_lon_to_vec3(lat, lon);
+            let weather_n = fbm3(p, noise_seed, 3, 4.0, 2.0, 0.5) * 0.14;
+            let val = (vapor[idx] * 0.68 + lat_belt * 0.32 + precip_acc[idx] + weather_n) * base_scale;
+            row[x] = val.clamp(0.0, 1.0);
+        }
+    });
 
+    // Light 1-pass blur preserves crisp mountain rain shadows while removing pixel stepping
+    let radius = (h / 90).clamp(1, 3);
+    let out = blur_field(&out, w, h, radius, 1);
+    let oro_effect = blur_field(&oro_effect, w, h, radius, 1);
+
+    (out, oro_effect)
+}
+
+fn sample_wind_vectors(
+    width: u32,
+    height: u32,
+    wind_u: &[f32],
+    wind_v: &[f32],
+    moisture: &[f32],
+) -> Vec<WindVector> {
+    let w = width as usize;
+    let h = height as usize;
+    let cols = 36usize;
+    let rows = 18usize;
+    let mut out = Vec::with_capacity(cols * rows);
+    for r in 0..rows {
+        let lat = 78.0 - (r as f32 / (rows - 1) as f32) * 156.0;
+        let v_n = ((90.0 - lat) / 180.0).clamp(0.0, 0.9999);
+        let iy = ((v_n * h as f32) as usize).min(h - 1);
+        for c in 0..cols {
+            let lon = -175.0 + (c as f32 / cols as f32) * 360.0;
+            let u_n = (((lon + 180.0) / 360.0).rem_euclid(1.0)).clamp(0.0, 0.9999);
+            let ix = ((u_n * w as f32) as usize).min(w - 1);
+            let idx = iy * w + ix;
+            out.push(WindVector {
+                lat,
+                lon,
+                u: wind_u[idx],
+                v: wind_v[idx],
+                moisture: moisture[idx],
+            });
+        }
+    }
     out
 }
 
@@ -1018,15 +1177,31 @@ pub fn simulate_climate(
         temperature_c.extend(r);
     }
 
-    let moisture = simulate_moisture(
+    let (wind_u, wind_v) = compute_wind_field(
+        width,
+        height,
+        elevation_m,
+        rotation_period_hours,
+        seed,
+    );
+
+    let (moisture, orographic_effect) = simulate_moisture(
         width,
         height,
         elevation_m,
         &temperature_c,
+        &wind_u,
+        &wind_v,
         planet_class,
         moisture_mult,
         seed,
     );
+
+    let wind_field = if has_effective_atmos {
+        sample_wind_vectors(width, height, &wind_u, &wind_v, &moisture)
+    } else {
+        Vec::new()
+    };
 
     let river_flow = simulate_rivers(width, height, elevation_m, &moisture, planet_class);
 
@@ -1103,6 +1278,10 @@ pub fn simulate_climate(
     ClimateOutput {
         temperature_c,
         moisture,
+        wind_u,
+        wind_v,
+        orographic_effect,
+        wind_field,
         continentality,
         coastal_shelf,
         biome_id,

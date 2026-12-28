@@ -72,6 +72,7 @@ export function App() {
   const [showClouds, setShowClouds] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
+  const [showWind, setShowWind] = useState(true);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [generating, setGenerating] = useState(false);
@@ -339,6 +340,7 @@ export function App() {
         showClouds={showClouds}
         showGrid={showGrid}
         showLabels={showLabels}
+        showWind={showWind}
         leftOpen={leftOpen}
         rightOpen={rightOpen}
         generating={generating}
@@ -349,6 +351,7 @@ export function App() {
         onToggleClouds={() => setShowClouds((v) => !v)}
         onToggleGrid={() => setShowGrid((v) => !v)}
         onToggleLabels={() => setShowLabels((v) => !v)}
+        onToggleWind={() => setShowWind((v) => !v)}
         onToggleLeft={() => setLeftOpen((v) => !v)}
         onToggleRight={() => setRightOpen((v) => !v)}
         onRandomize={handleRandomize}
@@ -390,6 +393,7 @@ export function App() {
               showClouds={showClouds}
               showGrid={showGrid}
               showLabels={showLabels}
+              showWind={showWind}
               textureQuality={prefs.textureQuality}
               orbitalPostProcess={prefs.orbitalPostProcess}
               stats={stats}
@@ -473,6 +477,7 @@ export function App() {
         defaultClouds={showClouds}
         defaultGrid={showGrid}
         defaultLabels={showLabels}
+        defaultWind={showWind}
         defaultPostProcess={prefs.orbitalPostProcess}
         textureQuality={prefs.textureQuality}
         exporting={exporting}

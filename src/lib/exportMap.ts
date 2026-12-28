@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
-import { writeFile } from '@tauri-apps/plugin-fs';
 import type { MapLayer, PlanetStats, ProjectionType, TerritoryInfo } from './types';
 import type { SatelliteStyle, TextureQuality } from './preferences';
 import { forwardProject } from './projections';
@@ -28,6 +27,7 @@ export interface ExportOptions {
   includeClouds: boolean;
   includeGrid: boolean;
   includeLabels: boolean;
+  includeWind: boolean;
   orbitalPostProcess: boolean;
   textureQuality: TextureQuality;
 }
@@ -69,6 +69,7 @@ uniform sampler2D u_physB;
 uniform sampler2D u_normalMap;
 uniform sampler2DArray u_geoAlbedo;
 uniform sampler2DArray u_geoPbr;
+uniform vec4 u_tileRect; // x0, y0, tw, th in full-image [0..1] top-left space
 uniform float u_useRealSatellite;
 uniform int u_planetClass;
 uniform vec3 u_atmosColor;
@@ -160,8 +161,10 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
 }
 
 void main() {
-  // Full-bleed normalized map coordinates [-1..1] matching 2:1 export canvas
-  vec2 n = vec2(v_uv.x * 2.0 - 1.0, (1.0 - v_uv.y) * 2.0 - 1.0);
+  // Map local tile UV (GL bottom-left origin) to global full-image top-left [0..1]
+  float gx = u_tileRect.x + v_uv.x * u_tileRect.z;
+  float gy = u_tileRect.y + (1.0 - v_uv.y) * u_tileRect.w;
+  vec2 n = vec2(gx * 2.0 - 1.0, 1.0 - gy * 2.0);
   vec3 bg = vec3(0.058, 0.070, 0.082);
   vec2 uv;
   float edgeAlpha;
@@ -201,10 +204,10 @@ void main() {
     vec3 fillDir = normalize(vec3(0.48, 0.42, 0.76));
     float sun = max(dot(norm, sunDir), 0.0);
     float fill = max(dot(norm, fillDir), 0.0);
-    float shade = clamp((0.46 + sun * 0.68 + fill * 0.20) * mix(0.62, 1.0, se.ao), 0.34, 1.32);
+    float shade = clamp((0.36 + sun * 0.60 + fill * 0.16) * mix(0.62, 1.0, se.ao), 0.28, 1.24);
     vec3 lightTint = mix(
       vec3(shade * (1.0 + sun * 0.055), shade, shade * (1.0 + (1.0 - sun) * 0.05)),
-      vec3(0.88 + 0.14 * shade),
+      vec3(0.84 + 0.16 * shade),
       se.isWater
     );
     vec3 lit = se.albedo * lightTint;
@@ -213,7 +216,7 @@ void main() {
       float spec = pow(max(dot(norm, hVec), 0.0), mix(18.0, 48.0, 1.0 - se.roughness));
       lit += vec3(0.16, 0.20, 0.24) * spec * se.isWater * (1.0 - se.roughness);
     }
-    float viewHaze = 0.22 + (1.0 - se.isWater) * 0.10;
+    float viewHaze = 0.06 + (1.0 - se.isWater) * 0.04;
     mapCol = vec4(applyOrbitalPost(lit, se.emissive, u_atmosColor, u_atmosDensity, viewHaze, u_postProcess), 1.0);
   } else {
     mapCol = texture(u_map, uv);
@@ -339,6 +342,40 @@ function drawExportOverlay(
     ctx.stroke();
   }
 
+  if (opts.layer === 'water' && opts.includeWind && stats.windField && stats.windField.length > 0) {
+    const arrowScale = 14 * scale;
+    ctx.lineWidth = Math.max(1.0, 1.3 * scale);
+    ctx.lineCap = 'round';
+    for (const wv of stats.windField) {
+      const mag = Math.hypot(wv.u, wv.v);
+      if (mag < 0.08) continue;
+      const n = forwardProject(wv.lat, wv.lon, opts.projection);
+      if (!n) continue;
+      const p = normToPx(n.nx, n.ny, w, h);
+      const len = Math.min(1.15, Math.max(0.38, mag)) * arrowScale;
+      const dx = (wv.u / mag) * len;
+      const dy = (-wv.v / mag) * len;
+      const ang = Math.atan2(dy, dx);
+      const head = Math.max(3.2 * scale, len * 0.32);
+      const m = Math.max(0, Math.min(1, wv.moisture));
+      const r = Math.round(217 + (125 - 217) * m);
+      const g = Math.round(160 + (211 - 160) * m);
+      const b = Math.round(91 + (252 - 91) * m);
+      ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.80)`;
+      const x0 = p.x - dx * 0.45;
+      const y0 = p.y - dy * 0.45;
+      const x1 = p.x + dx * 0.55;
+      const y1 = p.y + dy * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1 - head * Math.cos(ang - 0.52), y1 - head * Math.sin(ang - 0.52));
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 - head * Math.cos(ang + 0.52), y1 - head * Math.sin(ang + 0.52));
+      ctx.stroke();
+    }
+  }
+
   if (!opts.includeLabels) return;
 
   if (
@@ -408,15 +445,6 @@ function drawExportOverlay(
   }
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(bin);
-}
-
 function uploadRgbaTex(
   gl: WebGL2RenderingContext,
   data: Uint8Array | null,
@@ -448,19 +476,16 @@ function uploadRgbaTex(
   return tex;
 }
 
+/**
+ * Renders the exported map in bounded WebGL2 tiles (max 2048x1024 per tile, no MSAA)
+ * and streams raw RGBA chunks to Rust for native PNG/JPEG/WebP encoding.
+ * Avoids 8K WebKitGTK/Cairo surface crashes on Linux AppImage and cuts peak VRAM dramatically.
+ */
 export async function renderAndSaveExport(
   opts: ExportOptions,
   params: ExportRenderParams,
 ): Promise<string | null> {
   const ext = opts.format === 'jpeg' ? 'jpg' : opts.format;
-  const mime =
-    opts.format === 'png'
-      ? 'image/png'
-      : opts.format === 'webp'
-        ? 'image/webp'
-        : 'image/jpeg';
-  const quality = opts.format === 'webp' ? 0.92 : opts.format === 'jpeg' ? 0.94 : undefined;
-
   const safeName = params.stats.name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -476,7 +501,7 @@ export async function renderAndSaveExport(
   if (!filePath) return null;
 
   const glCanvas = document.createElement('canvas');
-  const gl = glCanvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+  const gl = glCanvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
   if (!gl) {
     throw new Error('WebGL2 indisponível para renderizar a exportação.');
   }
@@ -485,10 +510,12 @@ export async function renderAndSaveExport(
     gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
     gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
   );
-  const outW = Math.min(opts.width, maxDim);
+  const outW = opts.width;
   const outH = Math.max(256, Math.floor(outW / 2));
-  glCanvas.width = outW;
-  glCanvas.height = outH;
+  const tileW = Math.min(outW, 2048, maxDim);
+  const tileH = Math.min(outH, 1024, maxDim);
+  glCanvas.width = tileW;
+  glCanvas.height = tileH;
 
   const vs = compileShader(gl, gl.VERTEX_SHADER, EXPORT_VERT);
   const fs = compileShader(gl, gl.FRAGMENT_SHADER, EXPORT_FRAG);
@@ -544,109 +571,132 @@ export async function renderAndSaveExport(
     opts.satelliteStyle === 'realistic' &&
     Boolean(params.physARgba && params.physBRgba && params.normalmapRgba);
 
-  if (wantReal) {
-    const atlas = await loadGeoAtlasArrays();
-    const maxAniso = getWebGL2MaxAnisotropy(gl);
-    const aniso = opts.textureQuality === 'high' ? maxAniso : Math.min(4, maxAniso);
-    const uploaded = uploadGeoArraysToWebGL2(gl, atlas, aniso);
-    geoAlbedoTex = uploaded.albedoTex;
-    geoPbrTex = uploaded.pbrTex;
-  }
-
-  gl.viewport(0, 0, outW, outH);
-  const bind2d = (unit: number, name: string, tex: WebGLTexture) => {
-    gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.uniform1i(gl.getUniformLocation(program, name), unit);
-  };
-
-  bind2d(0, 'u_map', mapTex);
-  bind2d(1, 'u_clouds', cloudTex);
-  bind2d(2, 'u_detail', detailTex);
-  bind2d(3, 'u_specular', specularTex);
-  bind2d(4, 'u_physA', physATex);
-  bind2d(5, 'u_physB', physBTex);
-  bind2d(6, 'u_normalMap', normalTex);
-
-  if (geoAlbedoTex && geoPbrTex) {
-    gl.activeTexture(gl.TEXTURE7);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, geoAlbedoTex);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_geoAlbedo'), 7);
-    gl.activeTexture(gl.TEXTURE8);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, geoPbrTex);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_geoPbr'), 8);
-  }
-
-  const atmos = getAtmosphereVisual(params.stats.planetClass, params.stats.surfacePressureAtm);
-  const allowClouds =
-    opts.includeClouds &&
-    opts.layer !== 'infrared' &&
-    opts.layer !== 'tectonics' &&
-    opts.layer !== 'territories';
-  const detailStrength =
-    opts.layer === 'satellite'
-      ? opts.satelliteStyle === 'classic'
-        ? 1.0
-        : 0.0
-      : opts.layer === 'elevation'
-        ? 0.65
-        : opts.layer === 'biomes'
-          ? 0.52
-          : opts.layer === 'atlas'
-            ? 0.25
-            : 0.0;
-
-  gl.uniform1f(gl.getUniformLocation(program, 'u_useRealSatellite'), wantReal && geoAlbedoTex ? 1.0 : 0.0);
-  gl.uniform1i(gl.getUniformLocation(program, 'u_planetClass'), planetClassToInt(params.stats.planetClass));
-  gl.uniform3f(gl.getUniformLocation(program, 'u_atmosColor'), atmos.color[0], atmos.color[1], atmos.color[2]);
-  gl.uniform1f(gl.getUniformLocation(program, 'u_atmosDensity'), atmos.density);
-  gl.uniform1f(gl.getUniformLocation(program, 'u_postProcess'), opts.orbitalPostProcess ? 1.0 : 0.0);
-  gl.uniform1f(gl.getUniformLocation(program, 'u_hexWeight'), opts.width >= 2048 ? 1.0 : 0.45);
-  gl.uniform1f(gl.getUniformLocation(program, 'u_showClouds'), allowClouds ? 1.0 : 0.0);
-  gl.uniform1f(gl.getUniformLocation(program, 'u_detailStrength'), detailStrength);
-  gl.uniform1i(gl.getUniformLocation(program, 'u_proj'), projToInt(opts.projection));
-
-  gl.drawArrays(gl.TRIANGLES, 0, 6);
-  gl.finish();
-
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = outW;
-  outCanvas.height = outH;
-  const ctx = outCanvas.getContext('2d');
-  if (!ctx) throw new Error('Falha ao criar canvas 2D de composição.');
-  ctx.drawImage(glCanvas, 0, 0);
-  drawExportOverlay(ctx, outW, outH, opts, params.stats);
-
-  const blob = await new Promise<Blob | null>((resolve) =>
-    outCanvas.toBlob((b) => resolve(b), mime, quality),
-  );
-
-  // Release GPU resources immediately
-  gl.deleteTexture(mapTex);
-  gl.deleteTexture(cloudTex);
-  gl.deleteTexture(detailTex);
-  gl.deleteTexture(specularTex);
-  gl.deleteTexture(physATex);
-  gl.deleteTexture(physBTex);
-  gl.deleteTexture(normalTex);
-  if (geoAlbedoTex) gl.deleteTexture(geoAlbedoTex);
-  if (geoPbrTex) gl.deleteTexture(geoPbrTex);
-  gl.deleteProgram(program);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  gl.deleteBuffer(buf);
-
-  if (!blob) throw new Error('Falha ao codificar imagem para exportação.');
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-
   try {
-    await writeFile(filePath, bytes);
-  } catch {
-    await invoke<string>('save_binary_file_b64', {
-      filePath,
-      dataB64: bytesToBase64(bytes),
-    });
-  }
+    if (wantReal) {
+      const atlas = await loadGeoAtlasArrays();
+      const maxAniso = getWebGL2MaxAnisotropy(gl);
+      const aniso = opts.textureQuality === 'high' ? maxAniso : Math.min(4, maxAniso);
+      const uploaded = uploadGeoArraysToWebGL2(gl, atlas, aniso);
+      geoAlbedoTex = uploaded.albedoTex;
+      geoPbrTex = uploaded.pbrTex;
+    }
 
-  return filePath;
+    const bind2d = (unit: number, name: string, tex: WebGLTexture) => {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(gl.getUniformLocation(program, name), unit);
+    };
+
+    bind2d(0, 'u_map', mapTex);
+    bind2d(1, 'u_clouds', cloudTex);
+    bind2d(2, 'u_detail', detailTex);
+    bind2d(3, 'u_specular', specularTex);
+    bind2d(4, 'u_physA', physATex);
+    bind2d(5, 'u_physB', physBTex);
+    bind2d(6, 'u_normalMap', normalTex);
+
+    if (geoAlbedoTex && geoPbrTex) {
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, geoAlbedoTex);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_geoAlbedo'), 7);
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, geoPbrTex);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_geoPbr'), 8);
+    }
+
+    const atmos = getAtmosphereVisual(params.stats.planetClass, params.stats.surfacePressureAtm);
+    const allowClouds =
+      opts.includeClouds &&
+      opts.layer !== 'infrared' &&
+      opts.layer !== 'tectonics' &&
+      opts.layer !== 'territories';
+    const detailStrength =
+      opts.layer === 'satellite'
+        ? opts.satelliteStyle === 'classic'
+          ? 1.0
+          : 0.0
+        : opts.layer === 'elevation'
+          ? 0.65
+          : opts.layer === 'biomes'
+            ? 0.52
+            : opts.layer === 'atlas'
+              ? 0.25
+              : 0.0;
+
+    gl.uniform1f(gl.getUniformLocation(program, 'u_useRealSatellite'), wantReal && geoAlbedoTex ? 1.0 : 0.0);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_planetClass'), planetClassToInt(params.stats.planetClass));
+    gl.uniform3f(gl.getUniformLocation(program, 'u_atmosColor'), atmos.color[0], atmos.color[1], atmos.color[2]);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_atmosDensity'), atmos.density);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_postProcess'), opts.orbitalPostProcess ? 1.0 : 0.0);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_hexWeight'), opts.width >= 2048 ? 1.0 : 0.45);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_showClouds'), allowClouds ? 1.0 : 0.0);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_detailStrength'), detailStrength);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_proj'), projToInt(opts.projection));
+
+    const uTileRect = gl.getUniformLocation(program, 'u_tileRect');
+    await invoke('export_tiled_start', { width: outW, height: outH });
+
+    const tile2d = document.createElement('canvas');
+    const ctx = tile2d.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Falha ao criar canvas 2D de composição por bloco.');
+
+    for (let ty = 0; ty < outH; ty += tileH) {
+      const curH = Math.min(tileH, outH - ty);
+      for (let tx = 0; tx < outW; tx += tileW) {
+        const curW = Math.min(tileW, outW - tx);
+        if (glCanvas.width !== curW || glCanvas.height !== curH) {
+          glCanvas.width = curW;
+          glCanvas.height = curH;
+        }
+        if (tile2d.width !== curW || tile2d.height !== curH) {
+          tile2d.width = curW;
+          tile2d.height = curH;
+        }
+
+        gl.viewport(0, 0, curW, curH);
+        gl.uniform4f(uTileRect, tx / outW, ty / outH, curW / outW, curH / outH);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.finish();
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, curW, curH);
+        ctx.drawImage(glCanvas, 0, 0);
+        ctx.save();
+        ctx.translate(-tx, -ty);
+        drawExportOverlay(ctx, outW, outH, opts, params.stats);
+        ctx.restore();
+
+        const imgData = ctx.getImageData(0, 0, curW, curH);
+        const chunkBytes = new Uint8Array(imgData.data.buffer);
+        await invoke('export_tiled_chunk', chunkBytes, {
+          headers: {
+            'x-tile-x': String(tx),
+            'x-tile-y': String(ty),
+            'x-tile-w': String(curW),
+            'x-tile-h': String(curH),
+          },
+        });
+      }
+    }
+
+    return await invoke<string>('export_tiled_finish', {
+      filePath,
+      format: opts.format,
+    });
+  } finally {
+    gl.deleteTexture(mapTex);
+    gl.deleteTexture(cloudTex);
+    gl.deleteTexture(detailTex);
+    gl.deleteTexture(specularTex);
+    gl.deleteTexture(physATex);
+    gl.deleteTexture(physBTex);
+    gl.deleteTexture(normalTex);
+    if (geoAlbedoTex) gl.deleteTexture(geoAlbedoTex);
+    if (geoPbrTex) gl.deleteTexture(geoPbrTex);
+    gl.deleteProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    gl.deleteBuffer(buf);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
 }
