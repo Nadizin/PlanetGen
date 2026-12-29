@@ -404,7 +404,11 @@ pub fn generate_territories(
                     BIOME_ALPINE => 5.0,
                     _ => 0.4,
                 };
-                base_d * (1.0 + river_flow[idx] as f64 * 1.4)
+                let elevation_factor = if elevation_m[idx] < 1800.0 { 1.0 } else { 0.48 };
+                let temperature_factor = (1.0 - ((temperature_c[idx] as f64 - 16.0).abs() / 42.0)).clamp(0.24, 1.0);
+                let moisture_factor = (0.58 + moisture[idx] as f64 * 0.72).clamp(0.58, 1.3);
+                let river_factor = 1.0 + river_flow[idx] as f64 * 1.15;
+                base_d * elevation_factor * temperature_factor * moisture_factor * river_factor
             } else {
                 0.08 // research outposts / domed colonies
             };

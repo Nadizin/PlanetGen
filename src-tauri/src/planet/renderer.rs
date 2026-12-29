@@ -241,11 +241,15 @@ fn realistic_surface_rgb(
             );
         }
         PlanetClass::Volcanic => {
-            let lava_t = smoothstep(-250.0, 40.0, -elev).max(smoothstep(0.60, 0.88, volc));
+            // Keep molten material in high-volcanism basins and fissures;
+            // broad low terrain alone should not read as a global lava sea.
+            let basin = smoothstep(220.0, -180.0, elev) * smoothstep(0.70, 0.94, volc);
+            let fissure = smoothstep(0.08, 0.0, w_edge) * smoothstep(0.56, 0.86, volc);
+            let lava_t = (basin * 0.72 + fissure * 0.68).clamp(0.0, 1.0);
             let crust = lerp_rgb_f([44.0, 38.0, 36.0], [92.0, 74.0, 64.0], rock_strata * 0.7 + (1.0 - w_edge.min(1.0)) * 0.3);
             let crack = smoothstep(0.10, 0.0, w_edge);
-            let crust_cracked = lerp_rgb_f(crust, [216.0, 78.0, 22.0], crack * volc * 0.85);
-            let lava = lerp_rgb_f([198.0, 58.0, 16.0], [250.0, 186.0, 54.0], (volc * 0.82 + grain * 0.28).clamp(0.0, 1.0));
+            let crust_cracked = lerp_rgb_f(crust, [216.0, 78.0, 22.0], fissure * 0.62);
+            let lava = lerp_rgb_f([198.0, 58.0, 16.0], [250.0, 186.0, 54.0], (volc * 0.62 + grain * 0.18).clamp(0.0, 1.0));
             let c = lerp_rgb_f(crust_cracked, lava, lava_t);
             micro_bump = (rock_strata - 0.5) * 0.26 * (1.0 - lava_t);
             return (

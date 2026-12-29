@@ -38,6 +38,7 @@
       <ul>
         <li><a href="#pre-requisitos">Pré-requisitos</a></li>
         <li><a href="#instalacao">Instalação</a></li>
+        <li><a href="#nixos">NixOS</a></li>
       </ul>
     </li>
     <li><a href="#uso">Uso</a></li>
@@ -131,6 +132,94 @@ Você pode baixar o executável pronto para Windows na aba de [Releases](https:/
    ```
 
    Os arquivos finais ficam em `src-tauri/target/release/` (e os instaladores em `src-tauri/target/release/bundle/`). No Windows, caso queira apenas o binário portátil sem instalador, use `npm run tauri build -- --no-bundle`.
+
+### NixOS
+
+No NixOS, o Tauri precisa do WebKitGTK e das bibliotecas GTK disponíveis durante a compilação e a execução. A forma mais prática é entrar em um shell temporário com as ferramentas do projeto.
+
+#### Opção 1: `nix-shell` com `shell.nix`
+
+Na raiz do repositório, crie `shell.nix` com este conteúdo:
+
+```nix
+{ pkgs ? import <nixpkgs> {} }:
+
+pkgs.mkShell {
+  packages = with pkgs; [
+    nodejs_22
+    rustc
+    cargo
+    pkg-config
+    gnumake
+    gcc
+    curl
+    wget
+    file
+    openssl
+    librsvg
+    webkitgtk_4_1
+    gtk3
+    glib
+    libsoup_3
+    libayatana-appindicator
+    wrapGAppsHook4
+  ];
+
+  shellHook = ''
+    export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (with pkgs; [
+      webkitgtk_4_1 gtk3 glib libsoup_3 libayatana-appindicator
+    ])}:$LD_LIBRARY_PATH"
+    export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share:$XDG_DATA_DIRS"
+  '';
+}
+```
+
+Entre no ambiente e instale as dependências JavaScript:
+
+```bash
+nix-shell
+npm install
+```
+
+Para abrir o PlanetGen em modo de desenvolvimento:
+
+```bash
+npm run tauri dev
+```
+
+Para gerar os pacotes de produção:
+
+```bash
+npm run tauri build
+```
+
+Os artefatos Linux ficam em `src-tauri/target/release/bundle/` (por exemplo, `.deb` e `.AppImage`). O `nix-shell` deve permanecer aberto enquanto os comandos `npm run tauri ...` estiverem em execução.
+
+#### Opção 2: `nix shell` sem criar arquivo
+
+Se preferir não criar `shell.nix`, entre em um shell com os pacotes diretamente. Este comando requer flakes habilitados:
+
+```bash
+nix shell nixpkgs#nodejs_22 nixpkgs#rustc nixpkgs#cargo nixpkgs#pkg-config \
+  nixpkgs#gnumake nixpkgs#gcc nixpkgs#openssl nixpkgs#librsvg \
+  nixpkgs#webkitgtk_4_1 nixpkgs#gtk3 nixpkgs#glib nixpkgs#libsoup_3 \
+  nixpkgs#libayatana-appindicator nixpkgs#wrapGAppsHook4
+```
+
+Dentro desse shell, execute `npm install` e depois `npm run tauri dev` ou `npm run tauri build`, conforme a etapa desejada. Se os flakes não estiverem habilitados, use a opção `nix-shell` acima.
+
+#### Instalar o aplicativo já compilado
+
+Se você baixou um `.AppImage` nas Releases, marque-o como executável e rode:
+
+```bash
+chmod +x PlanetGen_*.AppImage
+./PlanetGen_*.AppImage
+```
+
+O `.deb` é destinado a distribuições baseadas em Debian e não é o formato recomendado para instalar diretamente no NixOS. No NixOS, prefira o AppImage ou compile o projeto dentro do shell descrito acima.
+
+Se o WebKitGTK não for encontrado, confira se `pkg-config` e `webkitgtk_4_1` estão dentro do ambiente Nix antes de rodar o comando. Os requisitos de Linux usados nesta seção seguem o [guia oficial do Tauri](https://v2.tauri.app/start/prerequisites/) e a [página de Tauri no NixOS Wiki](https://wiki.nixos.org/wiki/Tauri).
 
 <p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
 

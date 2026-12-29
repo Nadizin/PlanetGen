@@ -865,6 +865,7 @@ fn simulate_rivers(
         let mut best_idx = idx;
         let mut best_elev = elev;
 
+        let mut best_score = f32::INFINITY;
         for dy in -1isize..=1 {
             let ny = y as isize + dy;
             if ny < 0 || ny >= h as isize {
@@ -877,7 +878,14 @@ fn simulate_rivers(
                 let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
                 let nidx = (ny as usize) * w + nx;
                 let ne = elevation_m[nidx];
-                if ne < best_elev {
+                // Prefer the steepest physical descent; diagonal routing avoids
+                // the visibly square, cardinal-only river network.
+                let lat = (90.0 - (y as f32 / h as f32) * 180.0).to_radians();
+                let dx_km = dx as f32 * lat.cos().abs().max(0.2);
+                let step_len = (dx_km * dx_km + (dy as f32).powi(2)).sqrt();
+                let score = (elev - ne) / step_len.max(1.0e-3);
+                if ne < elev && score > best_score {
+                    best_score = score;
                     best_elev = ne;
                     best_idx = nidx;
                 }
@@ -885,6 +893,26 @@ fn simulate_rivers(
         }
         if best_idx != idx {
             flow[best_idx] += f;
+        }
+    }
+
+    // A light seam-wrapped blur gives channels soft banks without erasing
+    // their drainage structure.
+    let raw = flow.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if elevation_m[i] <= 0.0 { continue; }
+            let mut sum = raw[i] * 4.0;
+            let mut weight = 4.0;
+            for (dx, dy, k) in [(-1isize,0isize,1.0),(1,0,1.0),(0,-1,1.0),(0,1,1.0)] {
+                let ny = y as isize + dy;
+                if ny < 0 || ny >= h as isize { continue; }
+                let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
+                let ni = ny as usize * w + nx;
+                if elevation_m[ni] > 0.0 { sum += raw[ni] * k; weight += k; }
+            }
+            flow[i] = sum / weight;
         }
     }
 
