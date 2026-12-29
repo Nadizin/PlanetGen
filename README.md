@@ -139,40 +139,7 @@ No NixOS, o Tauri precisa do WebKitGTK e das bibliotecas GTK disponíveis durant
 
 #### Opção 1: `nix-shell` com `shell.nix`
 
-Na raiz do repositório, crie `shell.nix` com este conteúdo:
-
-```nix
-{ pkgs ? import <nixpkgs> {} }:
-
-pkgs.mkShell {
-  packages = with pkgs; [
-    nodejs_22
-    rustc
-    cargo
-    pkg-config
-    gnumake
-    gcc
-    curl
-    wget
-    file
-    openssl
-    librsvg
-    webkitgtk_4_1
-    gtk3
-    glib
-    libsoup_3
-    libayatana-appindicator
-    wrapGAppsHook4
-  ];
-
-  shellHook = ''
-    export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (with pkgs; [
-      webkitgtk_4_1 gtk3 glib libsoup_3 libayatana-appindicator
-    ])}:$LD_LIBRARY_PATH"
-    export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share:$XDG_DATA_DIRS"
-  '';
-}
-```
+*Na raiz do repositório:*
 
 Entre no ambiente e instale as dependências JavaScript:
 
