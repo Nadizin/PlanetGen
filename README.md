@@ -162,6 +162,14 @@ npm run tauri build
 
 Os artefatos Linux ficam em `src-tauri/target/release/bundle/` (por exemplo, `.deb` e `.AppImage`). O `nix-shell` deve permanecer aberto enquanto os comandos `npm run tauri ...` estiverem em execução.
 
+No NixOS, o `linuxdeploy` pode falhar ao processar bibliotecas do ambiente Nix. Para gerar o AppImage sem a etapa de `strip`, use:
+
+```bash
+NO_STRIP=true npm run tauri build -- --bundles appimage
+```
+
+O aviso do Vite sobre chunks maiores que 500 kB não interrompe a compilação. Se o comando ainda terminar com `failed to run linuxdeploy`, repita com `--verbose` e consulte as linhas anteriores ao erro para ver a causa específica.
+
 #### Opção 2: `nix shell` sem usar arquivo
 
 Se preferir não usar `shell.nix`, entre em um shell com os pacotes diretamente. Este comando requer flakes habilitados:
@@ -261,6 +269,19 @@ Outras ações úteis:
 ```
 
 <p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Releases automáticas
+
+O workflow [release.yml](.github/workflows/release.yml) compila os pacotes no GitHub Actions quando uma tag `v*` é enviada ao repositório. Ele cria uma release publicada com AppImage e `.deb` para Linux, além dos instaladores `.exe` (NSIS) e `.msi` para Windows.
+
+Antes de criar uma versão, mantenha o número de versão sincronizado em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Depois, crie e envie a tag correspondente:
+
+```bash
+git tag v0.5.0
+git push origin v0.5.0
+```
+
+Troque `0.5.0` pela versão preparada. Acompanhe o processo na aba **Actions** do GitHub; quando os dois builds terminarem, os arquivos estarão anexados à release da tag.
 
 ## Licença
 
