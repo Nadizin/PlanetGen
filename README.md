@@ -162,18 +162,34 @@ npm run tauri build
 
 Os artefatos Linux ficam em `src-tauri/target/release/bundle/` (por exemplo, `.deb` e `.AppImage`). O `nix-shell` deve permanecer aberto enquanto os comandos `npm run tauri ...` estiverem em execução.
 
-#### Opção 2: `nix shell` sem criar arquivo
+#### Opção 2: `nix shell` sem usar arquivo
 
-Se preferir não criar `shell.nix`, entre em um shell com os pacotes diretamente. Este comando requer flakes habilitados:
+Se preferir não usar `shell.nix`, entre em um shell com os pacotes diretamente. Este comando requer flakes habilitados:
 
 ```bash
 nix shell nixpkgs#nodejs_22 nixpkgs#rustc nixpkgs#cargo nixpkgs#pkg-config \
-  nixpkgs#gnumake nixpkgs#gcc nixpkgs#openssl nixpkgs#librsvg \
+  nixpkgs#gnumake nixpkgs#gcc nixpkgs#openssl nixpkgs#librsvg nixpkgs#xz \
   nixpkgs#webkitgtk_4_1 nixpkgs#gtk3 nixpkgs#glib nixpkgs#libsoup_3 \
   nixpkgs#libayatana-appindicator nixpkgs#wrapGAppsHook4
 ```
 
 Dentro desse shell, execute `npm install` e depois `npm run tauri dev` ou `npm run tauri build`, conforme a etapa desejada. Se os flakes não estiverem habilitados, use a opção `nix-shell` acima.
+
+Confirme que a CLI local do Tauri foi instalada antes de iniciar:
+
+```bash
+npm exec tauri -- --version
+```
+
+Se aparecer `tauri: comando não encontrado`, instale novamente as dependências JavaScript na raiz do repositório e repita a checagem:
+
+```bash
+npm install
+npm exec tauri -- --version
+npm run tauri dev
+```
+
+Se o erro mencionar `liblzma.so.5`, confira se o pacote `xz` está no shell e reabra o ambiente com `nix-shell`. A CLI nativa do Tauri carrega essa biblioteca em tempo de execução no NixOS. Para erros de módulo ausente sem essa mensagem, confirme também que `npm install` terminou sem falhas e instalou `@tauri-apps/cli`.
 
 #### Instalar o aplicativo já compilado
 
