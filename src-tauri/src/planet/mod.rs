@@ -228,7 +228,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
                 } else if clim.orographic_effect[idx] < -0.22 {
                     rain_shadow_w += cw;
                 }
-                if has_water && clim.river_flow[idx] > 0.46 {
+                if has_water && clim.river_flow[idx] > 0.54 {
                     river_w += cw;
                 }
 
@@ -1002,6 +1002,11 @@ mod tests {
         let max_river = grid.river_flow.iter().copied().fold(0.0f32, f32::max);
         assert!(max_river > 0.5, "expected active river flow > 0.5, got {}", max_river);
         assert!(
+            grid.stats.river_coverage_pct > 0.05 && grid.stats.river_coverage_pct < 12.0,
+            "expected slender active river coverage, got {}%",
+            grid.stats.river_coverage_pct
+        );
+        assert!(
             !grid.river_segments.is_empty(),
             "expected extracted vector river segments"
         );
@@ -1245,6 +1250,11 @@ mod tests {
         assert!(
             lit_pixels > 20,
             "expected city light pixels on habitable planet, got {}",
+            lit_pixels
+        );
+        assert!(
+            lit_pixels < (256 * 128) / 8,
+            "expected localized city lights (not washing out planet), got {}",
             lit_pixels
         );
 

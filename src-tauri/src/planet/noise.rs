@@ -69,6 +69,20 @@ pub fn lat_lon_to_vec3(lat_deg: f32, lon_deg: f32) -> [f32; 3] {
     [cl * lon.cos(), lat.sin(), cl * lon.sin()]
 }
 
+/// Precomputes longitude `(cos, sin)` lookup tables once per grid pass
+/// so row loops avoid millions of redundant trigonometric evaluations.
+pub fn precompute_lon_sincos(width: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut cos_v = Vec::with_capacity(width);
+    let mut sin_v = Vec::with_capacity(width);
+    let wf = width as f32;
+    for x in 0..width {
+        let lon = (((x as f32 + 0.5) / wf) * 360.0 - 180.0).to_radians();
+        cos_v.push(lon.cos());
+        sin_v.push(lon.sin());
+    }
+    (cos_v, sin_v)
+}
+
 #[inline]
 pub fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

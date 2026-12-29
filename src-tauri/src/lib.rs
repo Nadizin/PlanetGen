@@ -1,6 +1,6 @@
 pub mod planet;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 use planet::renderer;
 use planet::types::{GenerationConfig, MapLayer, PlanetGrid, PlanetStats, PointInspection, TileRequest};
@@ -16,13 +16,27 @@ struct SavedPlanetEntry {
 }
 
 struct PlanetStore {
-    current: Option<PlanetGrid>,
+    current: Option<Arc<PlanetGrid>>,
     history: Vec<SavedPlanetEntry>,
     next_id: u64,
-    export_buf: Option<(u32, u32, Vec<u8>)>,
 }
 
-pub struct AppState(Mutex<PlanetStore>);
+pub struct AppState {
+    store: RwLock<PlanetStore>,
+    export_buf: Mutex<Option<(u32, u32, Vec<u8>)>>,
+}
+
+fn current_grid(state: &State<'_, AppState>) -> Result<Arc<PlanetGrid>, String> {
+    let store = state
+        .store
+        .read()
+        .map_err(|_| "Estado bloqueado".to_string())?;
+    store
+        .current
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "Nenhum planeta gerado ainda".to_string())
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,16 +101,21 @@ fn generate_planet(
     let width = grid.width;
     let height = grid.height;
     let out_config = grid.config.clone();
+    let arc_grid = Arc::new(grid);
+    let out_json = serde_json::to_string(&out_config).unwrap_or_default();
 
-    let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
+    let mut store = state
+        .store
+        .write()
+        .map_err(|_| "Estado bloqueado".to_string())?;
     let history_id = store.next_id;
     store.next_id += 1;
 
     // Avoid duplicating exact same full configuration back-to-back at the top
-    let out_json = serde_json::to_string(&out_config).unwrap_or_default();
-    let already_exists = store.history.iter().any(|h| {
-        serde_json::to_string(&h.config).unwrap_or_default() == out_json
-    });
+    let already_exists = store
+        .history
+        .iter()
+        .any(|h| serde_json::to_string(&h.config).unwrap_or_default() == out_json);
 
     if !already_exists {
         store.history.insert(
@@ -113,7 +132,7 @@ fn generate_planet(
         }
     }
 
-    store.current = Some(grid);
+    store.current = Some(arc_grid);
 
     Ok(GenerateResult {
         stats,
@@ -127,31 +146,23 @@ fn generate_planet(
 
 #[tauri::command]
 fn get_layer_rgba(state: State<'_, AppState>, layer: MapLayer) -> Result<Response, String> {
-    let store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-    let grid = store
-        .current
-        .as_ref()
-        .ok_or_else(|| "Nenhum planeta gerado ainda".to_string())?;
-    let bytes = renderer::render_layer_rgba(grid, layer);
+    let grid = current_grid(&state)?;
+    let bytes = renderer::render_layer_rgba(&grid, layer);
     Ok(Response::new(bytes))
 }
 
 #[tauri::command]
 fn get_aux_texture_rgba(state: State<'_, AppState>, kind: String) -> Result<Response, String> {
-    let store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-    let grid = store
-        .current
-        .as_ref()
-        .ok_or_else(|| "Nenhum planeta gerado ainda".to_string())?;
+    let grid = current_grid(&state)?;
     let bytes = match kind.as_str() {
-        "heightmap" => renderer::render_heightmap_rgba(grid),
-        "normalmap" => renderer::render_normalmap_rgba(grid),
-        "clouds" => renderer::render_clouds_rgba(grid),
-        "specular" => renderer::render_specular_rgba(grid),
-        "phys_a" => renderer::render_phys_a_rgba(grid),
-        "phys_b" => renderer::render_phys_b_rgba(grid),
-        "life_frequency" => renderer::render_life_frequency_rgba(grid),
-        "city_lights" => renderer::render_city_lights_rgba(grid),
+        "heightmap" => renderer::render_heightmap_rgba(&grid),
+        "normalmap" => renderer::render_normalmap_rgba(&grid),
+        "clouds" => renderer::render_clouds_rgba(&grid),
+        "specular" => renderer::render_specular_rgba(&grid),
+        "phys_a" => renderer::render_phys_a_rgba(&grid),
+        "phys_b" => renderer::render_phys_b_rgba(&grid),
+        "life_frequency" => renderer::render_life_frequency_rgba(&grid),
+        "city_lights" => renderer::render_city_lights_rgba(&grid),
         _ => return Err(format!("Textura auxiliar desconhecida: {kind}")),
     };
     Ok(Response::new(bytes))
@@ -162,12 +173,8 @@ fn get_region_tile_rgba(
     state: State<'_, AppState>,
     req: TileRequest,
 ) -> Result<Response, String> {
-    let store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-    let grid = store
-        .current
-        .as_ref()
-        .ok_or_else(|| "Nenhum planeta gerado ainda".to_string())?;
-    let bytes = renderer::render_region_tile_rgba(grid, &req);
+    let grid = current_grid(&state)?;
+    let bytes = renderer::render_region_tile_rgba(&grid, &req);
     Ok(Response::new(bytes))
 }
 
@@ -177,12 +184,8 @@ fn inspect_point(
     lat: f32,
     lon: f32,
 ) -> Result<PointInspection, String> {
-    let store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-    let grid = store
-        .current
-        .as_ref()
-        .ok_or_else(|| "Nenhum planeta gerado ainda".to_string())?;
-    Ok(planet::inspect_point(grid, lat, lon))
+    let grid = current_grid(&state)?;
+    Ok(planet::inspect_point(&grid, lat, lon))
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
@@ -240,8 +243,11 @@ fn export_tiled_start(
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
         .ok_or_else(|| "Overflow ao alocar buffer de exportação".to_string())?;
-    let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-    store.export_buf = Some((width, height, vec![0u8; total]));
+    let mut export_buf = state
+        .export_buf
+        .lock()
+        .map_err(|_| "Buffer de exportação bloqueado".to_string())?;
+    *export_buf = Some((width, height, vec![0u8; total]));
     Ok(())
 }
 
@@ -277,9 +283,11 @@ fn export_tiled_chunk(
         ));
     }
 
-    let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-    let (bw, bh, buf) = store
+    let mut export_buf = state
         .export_buf
+        .lock()
+        .map_err(|_| "Buffer de exportação bloqueado".to_string())?;
+    let (bw, bh, buf) = export_buf
         .as_mut()
         .ok_or_else(|| "Buffer de exportação não inicializado".to_string())?;
     let bw = *bw as usize;
@@ -303,9 +311,11 @@ fn export_tiled_finish(
     format: String,
 ) -> Result<String, String> {
     let (w, h, data) = {
-        let mut store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-        store
+        let mut export_buf = state
             .export_buf
+            .lock()
+            .map_err(|_| "Buffer de exportação bloqueado".to_string())?;
+        export_buf
             .take()
             .ok_or_else(|| "Buffer de exportação não encontrado".to_string())?
     };
@@ -341,26 +351,19 @@ fn export_layer_png(
     layer: MapLayer,
     file_path: String,
 ) -> Result<String, String> {
-    let (rgba, width, height) = {
-        let store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
-        let grid = store
-            .current
-            .as_ref()
-            .ok_or_else(|| "Nenhum planeta gerado ainda".to_string())?;
-        (
-            renderer::render_layer_rgba(grid, layer),
-            grid.width,
-            grid.height,
-        )
-    };
-    let png_bytes = renderer::encode_png(&rgba, width, height);
+    let grid = current_grid(&state)?;
+    let rgba = renderer::render_layer_rgba(&grid, layer);
+    let png_bytes = renderer::encode_png(&rgba, grid.width, grid.height);
     std::fs::write(&file_path, png_bytes).map_err(|e| format!("Falha ao salvar PNG: {e}"))?;
     Ok(file_path)
 }
 
 #[tauri::command]
 fn get_history(state: State<'_, AppState>) -> Result<Vec<HistorySummary>, String> {
-    let store = state.0.lock().map_err(|_| "Estado bloqueado".to_string())?;
+    let store = state
+        .store
+        .read()
+        .map_err(|_| "Estado bloqueado".to_string())?;
     Ok(store
         .history
         .iter()
@@ -385,10 +388,12 @@ pub fn run() {
         current: None,
         history: Vec::new(),
         next_id: 1,
-        export_buf: None,
     };
     tauri::Builder::default()
-        .manage(AppState(Mutex::new(store)))
+        .manage(AppState {
+            store: RwLock::new(store),
+            export_buf: Mutex::new(None),
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![

@@ -115,9 +115,9 @@ void main() {
   vec3 pObj = normalize(vObjPos);
   vec3 dPdx = dFdx(pObj);
   vec3 dPdy = dFdy(pObj);
-  float nightMask = smoothstep(0.08, -0.22, dot(Ngeom, L));
+  float nightMask = smoothstep(-0.02, -0.32, dot(Ngeom, L));
   vec3 cityLight = (uDayNight > 0.5 && uShowCityLights > 0.5)
-    ? sampleEquirectSeamFree(uCityLights, vUv).rgb * nightMask * 1.45
+    ? sampleEquirectSeamFree(uCityLights, vUv).rgb * nightMask * 0.78
     : vec3(0.0);
 
   if (uUseRealSatellite > 0.5) {
@@ -244,8 +244,7 @@ function makeDataTexture(
   anisotropy: number,
   srgb = false,
 ): THREE.DataTexture {
-  const copy = new Uint8Array(data);
-  const tex = new THREE.DataTexture(copy, w, h, THREE.RGBAFormat);
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
   tex.flipY = true;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -356,6 +355,8 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
 
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
+  const cloudsVisibleRef = useRef(false);
+  const needsRenderRef = useRef(true);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -561,6 +562,11 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
         // Fallback keeps baseLayer visible
       });
 
+    const invMatrix = new THREE.Matrix4();
+    const localRay = new THREE.Ray();
+    const unitSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1);
+    const hitPoint = new THREE.Vector3();
+
     const raycast = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
       const ndc = new THREE.Vector2(
@@ -568,11 +574,12 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
         -((clientY - rect.top) / rect.height) * 2 + 1,
       );
       raycaster.setFromCamera(ndc, camera);
-      const hits = raycaster.intersectObject(planetMesh);
-      if (hits.length === 0 || !hits[0].uv) return null;
-      const uv = hits[0].uv;
-      const lon = uv.x * 360 - 180;
-      const lat = (uv.y - 0.5) * 180;
+      planetMesh.updateWorldMatrix(true, false);
+      invMatrix.copy(planetMesh.matrixWorld).invert();
+      localRay.copy(raycaster.ray).applyMatrix4(invMatrix);
+      if (!localRay.intersectSphere(unitSphere, hitPoint)) return null;
+      const lat = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(hitPoint.y, -1, 1)));
+      const lon = THREE.MathUtils.radToDeg(Math.atan2(-hitPoint.z, hitPoint.x));
       return { lat: Math.max(-90, Math.min(90, lat)), lon: Math.max(-180, Math.min(180, lon)) };
     };
 
@@ -592,7 +599,10 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       }
     };
     const onDblClick = () => {
-      if (sceneRef.current) sceneRef.current.targetCamPos = new THREE.Vector3(0, 0.5, 2.95);
+      if (sceneRef.current) {
+        sceneRef.current.targetCamPos = new THREE.Vector3(0, 0.5, 2.95);
+        needsRenderRef.current = true;
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       const step = 0.14;
@@ -600,7 +610,15 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       else if (e.key === 'ArrowRight') planetGroup.rotation.y += step;
       else if (e.key === 'ArrowUp') planetGroup.rotation.x = Math.max(-0.9, planetGroup.rotation.x - step);
       else if (e.key === 'ArrowDown') planetGroup.rotation.x = Math.min(0.9, planetGroup.rotation.x + step);
+      else return;
+      needsRenderRef.current = true;
     };
+
+    let controlsChanged = true;
+    const onControlsChange = () => {
+      controlsChanged = true;
+    };
+    controls.addEventListener('change', onControlsChange);
 
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
@@ -615,6 +633,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      needsRenderRef.current = true;
     });
     ro.observe(container);
 
@@ -622,18 +641,28 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const st = sceneRef.current;
+      let active = autoRotateRef.current || cloudsVisibleRef.current || needsRenderRef.current;
       if (st?.targetCamPos) {
         camera.position.lerp(st.targetCamPos, 0.08);
         if (camera.position.distanceTo(st.targetCamPos) < 0.02) {
           st.targetCamPos = null;
         }
+        active = true;
       }
+      controls.autoRotate = autoRotateRef.current;
+      if (cloudsVisibleRef.current) {
+        cloudsMesh.rotation.y += 0.00022;
+      }
+      controls.update();
+      if (controlsChanged) {
+        active = true;
+        controlsChanged = false;
+      }
+      if (!active) return;
+      needsRenderRef.current = false;
       if (st) {
         st.planetMat.uniforms.uCamDist.value = camera.position.length();
       }
-      controls.autoRotate = autoRotateRef.current;
-      cloudsMesh.rotation.y += 0.00022;
-      controls.update();
       renderer.render(scene, camera);
     };
     animate();
@@ -642,6 +671,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       disposed = true;
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      controls.removeEventListener('change', onControlsChange);
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerleave', onPointerLeave);
@@ -688,6 +718,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const tex = makeDataTexture(layerRgba, texWidth, texHeight, aniso, false);
     s.baseTex = tex;
     s.planetMat.uniforms.uBaseLayer.value = tex;
+    needsRenderRef.current = true;
   }, [layerRgba, texWidth, texHeight, textureQuality]);
 
   useEffect(() => {
@@ -697,6 +728,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const tex = makeDataTexture(heightmapRgba, texWidth, texHeight, 2, false);
     s.heightTex = tex;
     s.planetMat.uniforms.uHeightMap.value = tex;
+    needsRenderRef.current = true;
   }, [heightmapRgba, texWidth, texHeight]);
 
   useEffect(() => {
@@ -707,6 +739,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const tex = makeDataTexture(normalmapRgba, texWidth, texHeight, aniso, false);
     s.normalTex = tex;
     s.planetMat.uniforms.uNormalMap.value = tex;
+    needsRenderRef.current = true;
   }, [normalmapRgba, texWidth, texHeight, textureQuality]);
 
   useEffect(() => {
@@ -716,6 +749,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const tex = makeDataTexture(physARgba, texWidth, texHeight, 2, false);
     s.physATex = tex;
     s.planetMat.uniforms.uPhysA.value = tex;
+    needsRenderRef.current = true;
   }, [physARgba, texWidth, texHeight]);
 
   useEffect(() => {
@@ -725,6 +759,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const tex = makeDataTexture(physBRgba, texWidth, texHeight, 2, false);
     s.physBTex = tex;
     s.planetMat.uniforms.uPhysB.value = tex;
+    needsRenderRef.current = true;
   }, [physBRgba, texWidth, texHeight]);
 
   useEffect(() => {
@@ -735,6 +770,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const tex = makeDataTexture(cityLightsRgba, texWidth, texHeight, aniso, false);
     s.cityLightsTex = tex;
     s.planetMat.uniforms.uCityLights.value = tex;
+    needsRenderRef.current = true;
   }, [cityLightsRgba, texWidth, texHeight, textureQuality]);
 
   useEffect(() => {
@@ -744,6 +780,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
     s.cloudsMat.map = makeDataTexture(cloudsRgba, texWidth, texHeight, aniso, true);
     s.cloudsMat.needsUpdate = true;
+    needsRenderRef.current = true;
   }, [cloudsRgba, texWidth, texHeight, textureQuality]);
 
   // Sync shader mode & texture quality uniforms
@@ -785,6 +822,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       layer !== 'atlas' &&
       stats?.planetClass !== 'barren';
     s.cloudsMesh.visible = allowClouds;
+    cloudsVisibleRef.current = allowClouds;
 
     const atten = layer === 'infrared' || layer === 'tectonics' || layer === 'atlas' ? 0.2 : 1.0;
     const cHex = new THREE.Color(atmos.color[0], atmos.color[1], atmos.color[2]);
@@ -798,6 +836,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
 
     s.gridLines.visible = showGrid3D;
     s.planetGroup.rotation.z = THREE.MathUtils.degToRad((stats?.axialTiltDeg ?? 0) * 0.55);
+    needsRenderRef.current = true;
   }, [
     showClouds,
     showAtmos,
@@ -820,6 +859,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     if (!s) return;
     s.planetMat.uniforms.uReliefScale.value = reliefScale;
     s.cloudsMesh.scale.setScalar(1.0 + reliefScale * 0.45);
+    needsRenderRef.current = true;
   }, [reliefScale]);
 
   useEffect(() => {
@@ -845,6 +885,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     const c = new THREE.Color(stats?.star?.colorHex || '#fffaf2');
     s.sunLight.color.copy(c);
     s.planetMat.uniforms.uSunColor.value.set(c.r, c.g, c.b);
+    needsRenderRef.current = true;
   }, [sunAngle, sunTilt, dayNight, stats]);
 
   useEffect(() => {
@@ -860,6 +901,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     );
     pos.applyEuler(s.planetGroup.rotation);
     s.targetCamPos = pos;
+    needsRenderRef.current = true;
     setAutoRotate(false);
   }, [focusTarget]);
 
@@ -929,6 +971,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
           onClick={() => {
             if (sceneRef.current) {
               sceneRef.current.targetCamPos = new THREE.Vector3(0, 0.5, 2.95);
+              needsRenderRef.current = true;
             }
           }}
           className="w-full flex items-center justify-center gap-1 px-2 py-1 rounded-sm text-[11px] bg-[#1c2128] hover:bg-[#252c36] border border-[#2a313b] text-[#e6ebf1] transition-colors"

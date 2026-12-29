@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 
-use super::noise::{fbm3, lat_lon_to_vec3, Rng};
+use super::noise::{fbm3, lat_lon_to_vec3, precompute_lon_sincos, Rng};
 use super::types::*;
 
 pub struct ClimateOutput {
@@ -563,12 +563,16 @@ fn compute_wind_field(
     let h = height as usize;
     let rot_scale = (24.0 / rotation_period_hours.clamp(6.0, 120.0)).powf(0.18).clamp(0.75, 1.30);
     let rossby_seed = seed ^ 0x8a1f_33cc_5b7e_9911;
+    let (lon_cos, lon_sin) = precompute_lon_sincos(w);
 
     let rows: Vec<(Vec<f32>, Vec<f32>)> = (0..h)
         .into_par_iter()
         .map(|y| {
             let v_n = (y as f32 + 0.5) / (h as f32);
             let lat = 90.0 - v_n * 180.0;
+            let lat_rad = lat.to_radians();
+            let lat_cos = lat_rad.cos();
+            let lat_sin = lat_rad.sin();
             let abs_lat = lat.abs();
             let hemi = if lat >= 0.0 { 1.0f32 } else { -1.0f32 };
             let eff_lat = (abs_lat * rot_scale).min(90.0);
@@ -597,9 +601,7 @@ fn compute_wind_field(
             let mut rv = Vec::with_capacity(w);
 
             for x in 0..w {
-                let u_n = (x as f32 + 0.5) / (w as f32);
-                let lon = u_n * 360.0 - 180.0;
-                let p = lat_lon_to_vec3(lat, lon);
+                let p = [lat_cos * lon_cos[x], lat_sin, lat_cos * lon_sin[x]];
                 let rossby = fbm3(p, rossby_seed, 2, 3.2, 2.0, 0.5);
                 let xm = (x + w - 1) % w;
                 let xp = (x + 1) % w;
@@ -766,10 +768,14 @@ fn simulate_moisture(
     }
 
     // Combine advected vapor, ITCZ/subtropical/mid-lat rain belts, and orographic rain/shadow
+    let (lon_cos, lon_sin) = precompute_lon_sincos(w);
     let mut out = vec![0.0f32; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let v_n = (y as f32 + 0.5) / (h as f32);
         let lat = 90.0 - v_n * 180.0;
+        let lat_rad = lat.to_radians();
+        let lat_cos = lat_rad.cos();
+        let lat_sin = lat_rad.sin();
         let abs_lat = lat.abs();
         let itcz = (-(abs_lat / 14.0).powi(2)).exp() * 0.36;
         let sub_dry = (-((abs_lat - 26.0) / 11.0).powi(2)).exp() * 0.34;
@@ -778,8 +784,7 @@ fn simulate_moisture(
         let off = y * w;
         for x in 0..w {
             let idx = off + x;
-            let lon = ((x as f32 + 0.5) / (w as f32)) * 360.0 - 180.0;
-            let p = lat_lon_to_vec3(lat, lon);
+            let p = [lat_cos * lon_cos[x], lat_sin, lat_cos * lon_sin[x]];
             let weather_n = fbm3(p, noise_seed, 3, 4.0, 2.0, 0.5) * 0.14;
             let val = (vapor[idx] * 0.68 + lat_belt * 0.32 + precip_acc[idx] + weather_n) * base_scale;
             row[x] = val.clamp(0.0, 1.0);
@@ -837,7 +842,8 @@ fn smoothstep_local(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Rasterizes smoothed vector river segments onto the base grid using isotropic capsule SDF.
+/// Rasterizes river segments onto the base grid using a true linear SDF centered at 0.56
+/// so WebGL2 bilinear filtering reconstructs continuous, crisp rivers even on 45° diagonals.
 fn rasterize_river_segments_onto_grid(
     segments: &[RiverSegment],
     w: usize,
@@ -853,7 +859,7 @@ fn rasterize_river_segments_onto_grid(
         let y0 = seg.v0 * hf;
         let x1 = seg.u1 * wf;
         let y1 = seg.v1 * hf;
-        let half_w = (seg.half_width_u * wf).max(0.35);
+        let half_w = (seg.half_width_u * wf).max(0.32);
 
         let mid_v = ((seg.v0 + seg.v1) * 0.5).clamp(0.0, 1.0);
         let lat_rad = (90.0 - mid_v * 180.0).to_radians();
@@ -870,10 +876,9 @@ fn rasterize_river_segments_onto_grid(
         let x_min = (x0.min(x1) - pad_x).floor() as isize;
         let x_max = (x0.max(x1) + pad_x).ceil() as isize;
 
-        let inner_w = (half_w - 0.30).max(0.0);
-        let outer_w = half_w + 0.90;
-        let rip_outer = half_w + 1.90;
-        let rip_inner = half_w + 0.50;
+        let eff_hw = half_w * seg.intensity - (1.0 - seg.intensity) * 0.28;
+        let rip_outer = half_w + 1.55;
+        let rip_inner = half_w + 0.30;
 
         for yi in y_min..=y_max {
             let py = yi as f32 + 0.5;
@@ -898,14 +903,10 @@ fn rasterize_river_segments_onto_grid(
                 if dist > rip_outer {
                     continue;
                 }
-                let water = if dist <= outer_w {
-                    let cov = smoothstep_local(outer_w, inner_w, dist);
-                    0.46 + cov * 0.54 * seg.intensity
-                } else {
-                    0.0
-                };
-                let rip = smoothstep_local(rip_outer, rip_inner, dist) * 0.42;
-                let v = water.max(rip);
+                let sdf = (0.56 + (eff_hw - dist) * 0.34).clamp(0.0, 1.0);
+                let rip = smoothstep_local(rip_outer, rip_inner, dist)
+                    * (0.30 + 0.14 * seg.intensity);
+                let v = sdf.max(rip);
                 if v > flow[idx] {
                     flow[idx] = v;
                 }
@@ -917,10 +918,11 @@ fn rasterize_river_segments_onto_grid(
 }
 
 /// Generates realistic dendritic river networks:
+///   0. Subtle hydrological micro-topography on plains so rivers never run dead-straight
 ///   A. Priority-flood with organic 3D-noise tie-breaking in basins
 ///   B. Convergent D8 geodesic steepest-descent tree (zero cycles, crisp tributaries)
-///   C. Polyline extraction, subtle plain meandering, and 3-pass Chaikin smoothing
-///   D. Anti-aliased capsule SDF rasterization onto the grid
+///   C. Polyline extraction, organic non-periodic 3D-noise lateral bends, Laplacian smoothing, taper
+///   D. True linear SDF rasterization centered at 0.56 plus subtle background valley moisture
 fn simulate_rivers(
     seed: u64,
     width: u32,
@@ -972,6 +974,29 @@ fn simulate_rivers(
         lon_scales[y] = lat.to_radians().cos().abs().max(0.22);
     }
 
+    // Step 0: Pre-routing hydrological micro-topography (parallelized across all CPU cores)
+    let hydro_seed = seed ^ 0x6b2f_94a1;
+    let (lon_cos, lon_sin) = precompute_lon_sincos(w);
+    let mut hydro_elev = vec![0.0f32; total];
+    hydro_elev.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let lat_rad = lats[y].to_radians();
+        let lat_cos = lat_rad.cos();
+        let lat_sin = lat_rad.sin();
+        let row_off = y * w;
+        for x in 0..w {
+            let e = elevation_m[row_off + x];
+            if e <= 0.0 {
+                row[x] = e;
+            } else {
+                let p = [lat_cos * lon_cos[x], lat_sin, lat_cos * lon_sin[x]];
+                let plain_f = (1.0 - (e / 1200.0).clamp(0.0, 1.0)).powf(1.15);
+                let hydro_n = fbm3(p, hydro_seed, 3, 14.0, 2.1, 0.5) * 110.0
+                    + fbm3(p, hydro_seed ^ 0x55aa, 2, 32.0, 2.0, 0.5) * 42.0;
+                row[x] = (e + hydro_n * plain_f).max(0.5);
+            }
+        }
+    });
+
     // Step A: Priority-flood with organic tie-breaking on depressed flats
     let tie_seed = seed ^ 0x9182_7364;
     let mut filled = vec![f32::INFINITY; total];
@@ -980,11 +1005,11 @@ fn simulate_rivers(
     let mut seeded = 0usize;
 
     for i in 0..total {
-        if elevation_m[i] <= 0.0 {
-            filled[i] = elevation_m[i];
+        if hydro_elev[i] <= 0.0 {
+            filled[i] = hydro_elev[i];
             visited[i] = true;
             heap.push(FloodNode {
-                elev: elevation_m[i],
+                elev: hydro_elev[i],
                 idx: i,
             });
             seeded += 1;
@@ -993,7 +1018,7 @@ fn simulate_rivers(
     if seeded == 0 {
         let mut min_i = 0usize;
         let mut min_e = f32::INFINITY;
-        for (i, &e) in elevation_m.iter().enumerate() {
+        for (i, &e) in hydro_elev.iter().enumerate() {
             if e < min_e {
                 min_e = e;
                 min_i = i;
@@ -1026,14 +1051,14 @@ fn simulate_rivers(
                     continue;
                 }
                 visited[nidx] = true;
-                let raw_ne = elevation_m[nidx];
+                let raw_ne = hydro_elev[nidx];
                 let ne = if raw_ne <= cur_e + 0.5 {
                     let step_len =
                         ((dx as f32 * lon_scale).powi(2) + (dy as f32).powi(2)).sqrt().max(0.25);
                     let lon = ((nx as f32 + 0.5) / w as f32) * 360.0 - 180.0;
                     let p = lat_lon_to_vec3(lats[ny as usize], lon);
-                    let n_tie = 0.5 + 0.5 * fbm3(p, tie_seed, 2, 20.0, 2.0, 0.5);
-                    cur_e + (0.04 + 0.08 * n_tie) * step_len
+                    let n_tie = 0.5 + 0.5 * fbm3(p, tie_seed, 2, 28.0, 2.0, 0.5);
+                    cur_e + (0.04 + 0.45 * n_tie) * step_len
                 } else {
                     raw_ne
                 };
@@ -1104,7 +1129,7 @@ fn simulate_rivers(
             continue;
         }
 
-        let (bias_x, bias_y) = if max_slope < 45.0 {
+        let (bias_x, bias_y) = if max_slope < 30.0 {
             let lon = ((x as f32 + 0.5) / w as f32) * 360.0 - 180.0;
             let p = lat_lon_to_vec3(lats[y], lon);
             let ang = fbm3(p, steer_seed, 2, 14.0, 2.0, 0.5) * std::f32::consts::PI;
@@ -1116,8 +1141,8 @@ fn simulate_rivers(
         let mut best_idx = cand_idx[0];
         let mut best_score = -1.0f32;
         for i in 0..n_count {
-            let steer = if max_slope < 45.0 {
-                (1.0 + 0.28 * (cand_dx[i] * bias_x + cand_dy[i] * bias_y)).clamp(0.55, 1.45)
+            let steer = if max_slope < 30.0 {
+                (1.0 + 0.24 * (cand_dx[i] * bias_x + cand_dy[i] * bias_y)).clamp(0.62, 1.38)
             } else {
                 1.0
             };
@@ -1134,7 +1159,7 @@ fn simulate_rivers(
         }
     }
 
-    // Step C: Extract river polylines from the D8 tree, add plain meanders, and Chaikin-smooth
+    // Step C: Extract terrain-hugging river polylines, light Laplacian smoothing, headwater taper
     let max_acc = acc
         .iter()
         .enumerate()
@@ -1146,7 +1171,9 @@ fn simulate_rivers(
     }
     let log_max = (1.0 + max_acc).ln().max(1e-4);
     let res_scale = (w as f32 / 1024.0).powi(2).max(0.06);
-    let river_thresh = (max_acc * 0.0075).max(14.0 * res_scale);
+    let river_thresh = (max_acc * 0.0035).max(8.0 * res_scale);
+    let log_thresh = (1.0 + river_thresh).ln();
+    let log_span = (log_max - log_thresh).max(1e-4);
 
     let mut is_river = vec![false; total];
     let mut in_deg = vec![0u16; total];
@@ -1177,12 +1204,13 @@ fn simulate_rivers(
         if first_ds == usize::MAX {
             continue;
         }
+        let is_headwater = in_deg[start] == 0;
 
-        // Unwrapped (x, y, flow_norm, elev) chain
+        // Unwrapped (x, y, flow_norm, elev) chain keeping every terrain vertex
         let mut pts: Vec<[f32; 4]> = Vec::with_capacity(32);
         let sx0 = (start % w) as f32 + 0.5;
         let sy0 = (start / w) as f32 + 0.5;
-        let fn0 = ((1.0 + acc[start]).ln() / log_max).clamp(0.0, 1.0);
+        let fn0 = (((1.0 + acc[start]).ln() - log_thresh) / log_span).clamp(0.0, 1.0);
         pts.push([sx0, sy0, fn0, elevation_m[start]]);
 
         let mut ux = sx0;
@@ -1201,7 +1229,7 @@ fn simulate_rivers(
             }
             ux += dx;
             prev_x = cx;
-            let fn_c = ((1.0 + acc[cur]).ln() / log_max).clamp(0.0, 1.0);
+            let fn_c = (((1.0 + acc[cur]).ln() - log_thresh) / log_span).clamp(0.0, 1.0);
             let ce = elevation_m[cur];
             pts.push([ux, cy, fn_c, ce]);
 
@@ -1215,39 +1243,28 @@ fn simulate_rivers(
             cur = next;
         }
 
-        if pts.len() < 2 {
+        if pts.len() < 2 || (is_headwater && pts.len() < 3) {
             continue;
         }
 
-        // Thin internal vertices (keep endpoints pinned for exact confluence joins)
-        let mut work: Vec<[f32; 4]> = if pts.len() >= 4 {
-            let mut thinned = Vec::with_capacity((pts.len() + 2) / 2);
-            thinned.push(pts[0]);
-            for i in (2..pts.len() - 1).step_by(2) {
-                thinned.push(pts[i]);
-            }
-            thinned.push(pts[pts.len() - 1]);
-            thinned
-        } else {
-            pts
-        };
+        let mut work = pts;
 
-        // Subtle perpendicular meandering in flat lowlands (endpoints stay pinned)
+        // Organic non-periodic 3D-noise lateral bends (endpoints pinned for exact confluences & coasts)
         if work.len() >= 3 {
-            let phase = ((start as u64).wrapping_mul(2654435761) & 0xffff) as f32 / 10430.0;
+            let bend_seed = seed ^ 0x2d71_88c3;
             let orig = work.clone();
-            let mut dist_along = 0.0f32;
+            let mut dist_along = vec![0.0f32; orig.len()];
+            for i in 1..orig.len() {
+                let ddx = orig[i][0] - orig[i - 1][0];
+                let ddy = orig[i][1] - orig[i - 1][1];
+                dist_along[i] = dist_along[i - 1] + (ddx * ddx + ddy * ddy).sqrt();
+            }
+            let total_len = *dist_along.last().unwrap_or(&0.0);
             for i in 1..work.len() - 1 {
-                let seg_dx = orig[i][0] - orig[i - 1][0];
-                let seg_dy = orig[i][1] - orig[i - 1][1];
-                dist_along += (seg_dx * seg_dx + seg_dy * seg_dy).sqrt();
-
-                let elev = orig[i][3];
-                if elev >= 1100.0 || elev <= 0.0 {
-                    continue;
-                }
-                let tx = orig[i + 1][0] - orig[i - 1][0];
-                let ty = orig[i + 1][1] - orig[i - 1][1];
+                let i0 = i.saturating_sub(3);
+                let i1 = (i + 3).min(orig.len() - 1);
+                let tx = orig[i1][0] - orig[i0][0];
+                let ty = orig[i1][1] - orig[i0][1];
                 let tlen = (tx * tx + ty * ty).sqrt();
                 if tlen < 1e-4 {
                     continue;
@@ -1256,45 +1273,72 @@ fn simulate_rivers(
                 let ny = tx / tlen;
                 let py_idx = (orig[i][1] as usize).min(h - 1);
                 let l_scale = lon_scales[py_idx];
-                let lowland = (1.0 - elev / 1100.0).clamp(0.0, 1.0);
-                let amp = (lowland * 1.15 * (0.45 + 0.55 * orig[i][2])).min(1.35);
-                let offset = (dist_along * 0.34 + phase).sin() * amp;
-                work[i][0] += (nx * offset) / l_scale.max(0.35);
-                work[i][1] = (work[i][1] + ny * offset).clamp(0.5, hf - 0.5);
+                let lat = 90.0 - (orig[i][1] / hf) * 180.0;
+                let lon = (orig[i][0] / wf).rem_euclid(1.0) * 360.0 - 180.0;
+                let p = lat_lon_to_vec3(lat, lon);
+                let bend = fbm3(p, bend_seed, 2, 26.0, 2.0, 0.5) * 0.72
+                    + fbm3(p, bend_seed ^ 0x3c91, 2, 62.0, 2.0, 0.5) * 0.35;
+                let end_taper = smoothstep_local(0.0, 3.5, dist_along[i])
+                    * smoothstep_local(0.0, 3.5, total_len - dist_along[i]);
+                let lowland = (1.0 - (orig[i][3] / 1400.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                let amp = (0.75 + lowland * 2.1) * end_taper;
+                let offset = bend * amp;
+
+                let is_land_at = |cand_x: f32, cand_y: f32| -> bool {
+                    let gx = (cand_x.floor() as isize).rem_euclid(w as isize) as usize;
+                    let gy = (cand_y.floor() as isize).clamp(0, h as isize - 1) as usize;
+                    elevation_m[gy * w + gx] > 0.0
+                };
+                let cx = orig[i][0] + (nx * offset) / l_scale.max(0.35);
+                let cy = (orig[i][1] + ny * offset).clamp(0.5, hf - 0.5);
+                if is_land_at(cx, cy) {
+                    work[i][0] = cx;
+                    work[i][1] = cy;
+                } else {
+                    let hx = orig[i][0] + (nx * offset * 0.5) / l_scale.max(0.35);
+                    let hy = (orig[i][1] + ny * offset * 0.5).clamp(0.5, hf - 0.5);
+                    if is_land_at(hx, hy) {
+                        work[i][0] = hx;
+                        work[i][1] = hy;
+                    }
+                }
             }
         }
 
-        // 3 passes of Chaikin corner-cutting with pinned endpoints
-        for _ in 0..3 {
+        // 2 passes of light Laplacian smoothing (endpoints stay pinned)
+        for _ in 0..2 {
             if work.len() < 3 {
                 break;
             }
-            let mut next: Vec<[f32; 4]> = Vec::with_capacity(work.len() * 2);
-            next.push(work[0]);
-            for pair in work.windows(2) {
-                let a = pair[0];
-                let b = pair[1];
-                next.push([
-                    a[0] * 0.75 + b[0] * 0.25,
-                    a[1] * 0.75 + b[1] * 0.25,
-                    a[2] * 0.75 + b[2] * 0.25,
-                    a[3] * 0.75 + b[3] * 0.25,
-                ]);
-                next.push([
-                    a[0] * 0.25 + b[0] * 0.75,
-                    a[1] * 0.25 + b[1] * 0.75,
-                    a[2] * 0.25 + b[2] * 0.75,
-                    a[3] * 0.25 + b[3] * 0.75,
-                ]);
+            let mut next = work.clone();
+            for i in 1..work.len() - 1 {
+                let prev = work[i - 1];
+                let curr = work[i];
+                let nxt = work[i + 1];
+                next[i] = [
+                    prev[0] * 0.22 + curr[0] * 0.56 + nxt[0] * 0.22,
+                    (prev[1] * 0.22 + curr[1] * 0.56 + nxt[1] * 0.22).clamp(0.5, hf - 0.5),
+                    prev[2] * 0.22 + curr[2] * 0.56 + nxt[2] * 0.22,
+                    prev[3] * 0.22 + curr[3] * 0.56 + nxt[3] * 0.22,
+                ];
             }
-            next.push(work[work.len() - 1]);
             work = next;
         }
 
-        // Emit RiverSegments with progressively widening discharge
+        // Emit diagonal-safe slender RiverSegments with smooth headwater fade-in
+        let mut dist_from_source = 0.0f32;
         for pair in work.windows(2) {
             let a = pair[0];
             let b = pair[1];
+            let seg_len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            let seg_mid_dist = dist_from_source + seg_len * 0.5;
+            dist_from_source += seg_len;
+            let taper = if is_headwater {
+                smoothstep_local(0.0, 4.0, seg_mid_dist)
+            } else {
+                1.0
+            };
+
             let u0_raw = a[0] / wf;
             let du = (b[0] - a[0]) / wf;
             let u0 = u0_raw.rem_euclid(1.0);
@@ -1302,9 +1346,12 @@ fn simulate_rivers(
             let v0 = (a[1] / hf).clamp(0.0, 1.0);
             let v1 = (b[1] / hf).clamp(0.0, 1.0);
             let fn_avg = ((a[2] + b[2]) * 0.5).clamp(0.0, 1.0);
-            let half_w_px = 0.42 + fn_avg.powf(1.55) * 1.65;
+            let half_w_px = 0.38 + fn_avg.powf(1.45) * 0.48;
             let half_width_u = half_w_px / wf;
-            let intensity = (0.48 + fn_avg * 0.52).clamp(0.48, 1.0);
+            let intensity = taper.clamp(0.0, 1.0);
+            if intensity < 0.05 {
+                continue;
+            }
             segments.push(RiverSegment {
                 u0,
                 v0,
@@ -1316,8 +1363,17 @@ fn simulate_rivers(
         }
     }
 
-    // Step D: Anti-aliased SDF rasterization onto base planet grid
-    let flow = rasterize_river_segments_onto_grid(&segments, w, h, elevation_m);
+    // Step D: Linear SDF rasterization onto base planet grid + subtle valley moisture
+    let mut flow = rasterize_river_segments_onto_grid(&segments, w, h, elevation_m);
+    for i in 0..total {
+        if elevation_m[i] > 0.0 {
+            let base_drain = ((1.0 + acc[i]).ln() / log_max).clamp(0.0, 1.0);
+            let valley_moist = smoothstep_local(0.28, 0.72, base_drain) * 0.42;
+            if valley_moist > flow[i] {
+                flow[i] = valley_moist;
+            }
+        }
+    }
     (flow, segments)
 }
 
@@ -1508,6 +1564,7 @@ pub fn simulate_climate(
         );
 
     // Temperature field
+    let (lon_cos, lon_sin) = precompute_lon_sincos(width as usize);
     let temp_rows: Vec<Vec<f32>> = (0..height)
         .into_par_iter()
         .map(|y| {
@@ -1515,9 +1572,11 @@ pub fn simulate_climate(
             let lat = 90.0 - v * 180.0;
             let abs_lat = lat.abs();
             let lat_rad = lat.to_radians();
+            let lat_cos = lat_rad.cos();
+            let lat_sin = lat_rad.sin();
             // cos^1.22 curve yields warm tropics, temperate mid-lats, icy poles.
             // Spherical area-weighted mean of cos^1.22(lat) is ~0.735.
-            let insolation = lat_rad.cos().max(0.0).powf(1.22);
+            let insolation = lat_cos.max(0.0).powf(1.22);
             let base_lat_temp = eq_temp_c + (insolation - 0.735) * lat_span;
             let polar_w = ((abs_lat - 42.0) / 36.0).clamp(0.0, 1.0);
             let high_polar_w = ((abs_lat - 56.0) / 26.0).clamp(0.0, 1.0);
@@ -1525,10 +1584,9 @@ pub fn simulate_climate(
             let mut row = Vec::with_capacity(width as usize);
             let row_offset = (y as usize) * (width as usize);
             for x in 0..width {
-                let u = (x as f32 + 0.5) / (width as f32);
-                let lon = u * 360.0 - 180.0;
-                let p = lat_lon_to_vec3(lat, lon);
-                let idx = row_offset + x as usize;
+                let xi = x as usize;
+                let p = [lat_cos * lon_cos[xi], lat_sin, lat_cos * lon_sin[xi]];
+                let idx = row_offset + xi;
                 let elev = elevation_m[idx];
                 let volc = volcanism[idx];
                 let cont = continentality[idx];
@@ -1628,13 +1686,16 @@ pub fn simulate_climate(
         .into_par_iter()
         .map(|y| {
             let v = (y as f32 + 0.5) / (height as f32);
-            let lat = 90.0 - v * 180.0;
+            let lat_rad = (90.0 - v * 180.0).to_radians();
+            let lat_cos = lat_rad.cos();
+            let lat_sin = lat_rad.sin();
             let row_offset = (y as usize) * (width as usize);
             let mut b_row = Vec::with_capacity(width as usize);
             let mut c_row = Vec::with_capacity(width as usize);
 
             for x in 0..width {
-                let idx = row_offset + x as usize;
+                let xi = x as usize;
+                let idx = row_offset + xi;
                 let b = classify_biome(
                     planet_class,
                     elevation_m[idx],
@@ -1649,12 +1710,12 @@ pub fn simulate_climate(
                 let cloud = if !has_effective_atmos {
                     0.0
                 } else {
-                    let u = (x as f32 + 0.5) / (width as f32);
-                    let lon = u * 360.0 - 180.0;
                     // Swirl coordinates subtly along zonal latitudes for realistic cloud bands
-                    let mut p = lat_lon_to_vec3(lat, lon);
-                    p[0] *= 1.35;
-                    p[2] *= 1.35;
+                    let p = [
+                        lat_cos * lon_cos[xi] * 1.35,
+                        lat_sin,
+                        lat_cos * lon_sin[xi] * 1.35,
+                    ];
                     let n = fbm3(p, cloud_seed, 4, 2.7, 2.1, 0.52);
                     let raw = match planet_class {
                         PlanetClass::Toxic => 0.72 + n * 0.28,

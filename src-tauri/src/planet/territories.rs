@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use super::noise::{cross3, dot3, lat_lon_to_vec3, normalize3, Rng};
+use super::noise::{cross3, dot3, lat_lon_to_vec3, normalize3, precompute_lon_sincos, Rng};
 use super::types::*;
 
 pub struct TerritoryOutput {
@@ -876,6 +876,7 @@ pub fn generate_territories(
     }
 
     // Add Gaussian urban agglomeration density around every city/colony
+    let (lon_cos, lon_sin) = precompute_lon_sincos(w);
     for (_, cs) in &city_seeds {
         let (peak, sigma_rad) = if is_hab {
             match cs.tier {
@@ -896,22 +897,23 @@ pub fn generate_territories(
         let dy_px = ((max_ang / std::f32::consts::PI) * h as f32).ceil() as isize + 1;
         let cy = (((90.0 - cs.lat) / 180.0) * h as f32) as isize;
         let cx = ((((cs.lon + 180.0) / 360.0) * w as f32) as isize).rem_euclid(w as isize);
-        let lat_cos = cs.lat.to_radians().cos().abs().max(0.18);
-        let dx_px = (((max_ang / (2.0 * std::f32::consts::PI)) * w as f32) / lat_cos).ceil() as isize + 1;
+        let lat_cos_c = cs.lat.to_radians().cos().abs().max(0.18);
+        let dx_px = (((max_ang / (2.0 * std::f32::consts::PI)) * w as f32) / lat_cos_c).ceil() as isize + 1;
         let dx_clamped = dx_px.min((w / 4) as isize);
 
         let y0 = (cy - dy_px).max(0) as usize;
         let y1 = (cy + dy_px).min(h as isize - 1) as usize;
         for y in y0..=y1 {
-            let lat = 90.0 - ((y as f32 + 0.5) / h as f32) * 180.0;
+            let lat_rad = (90.0 - ((y as f32 + 0.5) / h as f32) * 180.0).to_radians();
+            let row_cos = lat_rad.cos();
+            let row_sin = lat_rad.sin();
             for dx in -dx_clamped..=dx_clamped {
                 let x = (cx + dx).rem_euclid(w as isize) as usize;
                 let idx = y * w + x;
                 if elevation_m[idx] <= 0.0 {
                     continue;
                 }
-                let lon = ((x as f32 + 0.5) / w as f32) * 360.0 - 180.0;
-                let p = lat_lon_to_vec3(lat, lon);
+                let p = [row_cos * lon_cos[x], row_sin, row_cos * lon_sin[x]];
                 let dp = dot3(p, cs.vec);
                 if dp < cos_cut {
                     continue;

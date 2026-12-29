@@ -609,13 +609,18 @@ SurfaceEval evaluatePlanetSurface(
   float landRough = clamp(mix(0.68, 0.94, mBlend.rough), 0.62, 0.96);
   vec2 landNxy = mBlend.nxy * mix(0.65, 1.10, rockW);
 
-  // Rivers on land with soft riparian vegetation bank
-  if (hasWater && riverOrPlume > 0.36 && iceMask < 0.65) {
-    float bankT = smoothstep(0.36, 0.62, riverOrPlume) * (1.0 - m * 0.55);
-    landCol = mix(landCol, vec3(0.18, 0.30, 0.16), bankT * 0.42);
-    float rt = smoothstep(0.46, 0.84, riverOrPlume);
-    landCol = mix(landCol, vec3(0.10, 0.32, 0.52), rt * 0.88);
-    landRough = mix(landRough, 0.17, rt * 0.92);
+  // Rivers on land: fwidth-sharpened SDF reconstruction (centered at 0.56) eliminates
+  // blurry bilinear edges & diagonal dashes at any zoom while keeping thin organic channels
+  if (hasWater && riverOrPlume > 0.30 && iceMask < 0.65) {
+    float bankT = smoothstep(0.30, 0.52, riverOrPlume) * (1.0 - m * 0.55);
+    landCol = mix(landCol, vec3(0.16, 0.28, 0.14), bankT * 0.32);
+    float fw = clamp(fwidth(riverOrPlume), 0.014, 0.10);
+    float bankNoise = (sin(spherePos.x * 240.0 + spherePos.y * 190.0)
+      * cos(spherePos.z * 210.0 - spherePos.x * 170.0)) * 0.016;
+    float riverSdf = riverOrPlume + bankNoise * (1.0 - smoothstep(0.02, 0.08, fw));
+    float rt = smoothstep(0.56 - fw * 0.85, 0.56 + fw * 0.95, riverSdf);
+    landCol = mix(landCol, vec3(0.06, 0.19, 0.31), rt * 0.84);
+    landRough = mix(landRough, 0.18, rt * 0.88);
   }
 
   // Active hotspot volcanic basalt & subtle caldera fissures

@@ -1,7 +1,8 @@
 use rayon::prelude::*;
 
 use super::noise::{
-    cross3, domain_warped_fbm3, dot3, fbm3, lat_lon_to_vec3, normalize3, ridged_fbm3, sub3, Rng,
+    cross3, domain_warped_fbm3, dot3, fbm3, normalize3, precompute_lon_sincos, ridged_fbm3, sub3,
+    Rng,
 };
 use super::types::{HotspotInfo, PlanetClass, PlateMeta};
 
@@ -32,7 +33,12 @@ fn smoothstep_local(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 /// 2-stage warped weighted Voronoi lookup shared between grid generation and mantle-plume placement.
-fn find_plate_at(p: [f32; 3], plates: &[PlateMeta], warp_seed: u64) -> (usize, usize, f32) {
+fn find_plate_at(
+    p: [f32; 3],
+    plates: &[PlateMeta],
+    warp_seed: u64,
+    max_weight: f32,
+) -> (usize, usize, f32) {
     // Stage 1: sweeping macro arcuate curvature (trenches & continental arcs)
     let w1x = fbm3(p, warp_seed, 3, 1.65, 2.05, 0.5) * 0.25;
     let w1y = fbm3(p, warp_seed ^ 0x2222, 3, 1.65, 2.05, 0.5) * 0.25;
@@ -49,18 +55,35 @@ fn find_plate_at(p: [f32; 3], plates: &[PlateMeta], warp_seed: u64) -> (usize, u
     let mut best_eff = f32::INFINITY;
     let mut second_i = 0usize;
     let mut second_eff = f32::INFINITY;
+    let mut cutoff_dot = -2.0f32;
 
     for (i, pl) in plates.iter().enumerate() {
-        let ang = dot3(pw, pl.center).clamp(-1.0, 1.0).acos();
+        let d = dot3(pw, pl.center).clamp(-1.0, 1.0);
+        if d <= cutoff_dot {
+            continue;
+        }
+        let ang = d.acos();
         let eff = ang - pl.weight;
         if eff < best_eff {
             second_eff = best_eff;
             second_i = best_i;
             best_eff = eff;
             best_i = i;
+            let max_ang = second_eff + max_weight;
+            cutoff_dot = if max_ang < std::f32::consts::PI {
+                max_ang.cos()
+            } else {
+                -2.0
+            };
         } else if eff < second_eff {
             second_eff = eff;
             second_i = i;
+            let max_ang = second_eff + max_weight;
+            cutoff_dot = if max_ang < std::f32::consts::PI {
+                max_ang.cos()
+            } else {
+                -2.0
+            };
         }
     }
 
@@ -124,8 +147,13 @@ fn generate_hotspots(
     let mut edifices = Vec::new();
     let volc_scale = if planet_class == PlanetClass::Volcanic { 1.25 } else { 1.0 };
 
+    let max_weight = plates
+        .iter()
+        .map(|p| p.weight)
+        .fold(f32::NEG_INFINITY, f32::max);
+
     for (idx, head_pos) in heads.into_iter().enumerate() {
-        let (plate_idx, _, _) = find_plate_at(head_pos, plates, warp_seed);
+        let (plate_idx, _, _) = find_plate_at(head_pos, plates, warp_seed, max_weight);
         let pl = &plates[plate_idx];
         let is_oceanic = !pl.is_continental;
 
@@ -399,12 +427,19 @@ pub fn simulate_tectonics(
     let volcanic_seed = seed ^ 0x0f0f_a5a5_5a5a_f0f0;
     let (hotspots, edifices) =
         generate_hotspots(&mut rng, hotspot_count as usize, &plates, planet_class, warp_seed);
+    let max_weight = plates
+        .iter()
+        .map(|p| p.weight)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let (lon_cos, lon_sin) = precompute_lon_sincos(width as usize);
 
     let rows: Vec<(Vec<f32>, Vec<u16>, Vec<f32>, Vec<f32>)> = (0..height)
         .into_par_iter()
         .map(|y| {
             let v = (y as f32 + 0.5) / (height as f32);
-            let lat = 90.0 - v * 180.0;
+            let lat_rad = (90.0 - v * 180.0).to_radians();
+            let lat_cos = lat_rad.cos();
+            let lat_sin = lat_rad.sin();
 
             let mut row_elev = Vec::with_capacity(width as usize);
             let mut row_plate = Vec::with_capacity(width as usize);
@@ -412,11 +447,11 @@ pub fn simulate_tectonics(
             let mut row_volc = Vec::with_capacity(width as usize);
 
             for x in 0..width {
-                let u = (x as f32 + 0.5) / (width as f32);
-                let lon = u * 360.0 - 180.0;
-                let p = lat_lon_to_vec3(lat, lon);
+                let xi = x as usize;
+                let p = [lat_cos * lon_cos[xi], lat_sin, lat_cos * lon_sin[xi]];
 
-                let (best_i, second_i, border_dist) = find_plate_at(p, &plates, warp_seed);
+                let (best_i, second_i, border_dist) =
+                    find_plate_at(p, &plates, warp_seed, max_weight);
 
                 let pl1 = &plates[best_i];
                 let pl2 = &plates[second_i];

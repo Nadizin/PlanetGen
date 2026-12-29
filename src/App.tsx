@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { Loader2 } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { ControlPanel } from './components/ControlPanel';
 import { PlanetStatsPanel } from './components/PlanetStatsPanel';
 import { Map2DCanvas } from './components/Map2DCanvas';
-import { Globe3DCanvas } from './components/Globe3DCanvas';
 import { PointInspectorHud } from './components/PointInspectorHud';
+
+const Globe3DCanvas = lazy(() =>
+  import('./components/Globe3DCanvas').then((m) => ({ default: m.Globe3DCanvas })),
+);
 import { AppSettingsModal } from './components/AppSettingsModal';
 import { ExportModal } from './components/ExportModal';
 import {
@@ -35,6 +38,69 @@ import {
   type TerritoryViewMode,
   type ViewMode,
 } from './lib/types';
+
+interface PlanetPointInspectorProps {
+  stats: PlanetStats | null;
+  pinnedCoord: { lat: number; lon: number } | null;
+  onClearPin: () => void;
+  onHoverRef: MutableRefObject<((coord: { lat: number; lon: number } | null) => void) | null>;
+}
+
+/** Isolates high-frequency hover inspection state so moving the mouse never re-renders <App>. */
+function PlanetPointInspector({
+  stats,
+  pinnedCoord,
+  onClearPin,
+  onHoverRef,
+}: PlanetPointInspectorProps) {
+  const [inspection, setInspection] = useState<PointInspection | null>(null);
+  const throttleRef = useRef(0);
+
+  const queryCoord = useCallback(
+    async (coord: { lat: number; lon: number } | null, force = false) => {
+      if (!coord || !stats) {
+        if (!pinnedCoord) setInspection(null);
+        return;
+      }
+      const now = performance.now();
+      if (!force && now - throttleRef.current < 32) return;
+      throttleRef.current = now;
+      try {
+        const data = await inspectPoint(coord.lat, coord.lon);
+        setInspection(data);
+      } catch {
+        // ignore transient hover lookup error
+      }
+    },
+    [stats, pinnedCoord],
+  );
+
+  useEffect(() => {
+    onHoverRef.current = (coord) => {
+      if (pinnedCoord) return;
+      queryCoord(coord);
+    };
+    return () => {
+      onHoverRef.current = null;
+    };
+  }, [onHoverRef, pinnedCoord, queryCoord]);
+
+  useEffect(() => {
+    if (pinnedCoord && stats) {
+      queryCoord(pinnedCoord, true);
+    } else if (!pinnedCoord) {
+      setInspection(null);
+    }
+  }, [pinnedCoord, stats, queryCoord]);
+
+  return (
+    <PointInspectorHud
+      data={inspection}
+      pinned={pinnedCoord !== null}
+      onClearPin={onClearPin}
+    />
+  );
+}
 
 export function App() {
   const [prefs, setPrefs] = useState<AppPreferences>(() => loadPreferences());
@@ -89,8 +155,7 @@ export function App() {
     null,
   );
   const [pinnedCoord, setPinnedCoord] = useState<{ lat: number; lon: number } | null>(null);
-  const [inspection, setInspection] = useState<PointInspection | null>(null);
-  const inspectThrottleRef = useRef<number>(0);
+  const onHoverRef = useRef<((coord: { lat: number; lon: number } | null) => void) | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -126,18 +191,20 @@ export function App() {
         setStats(res.stats);
         setTexSize({ width: res.width, height: res.height });
         setPinnedCoord(null);
-        setInspection(null);
 
-        const [layerBytes, hm, nm, cl, sp, pa, pb, lf, clt, hist] = await Promise.all([
+        const need3d = viewMode === '3d';
+        const needLife = layer === 'territories' && territoryViewMode === 'life_frequency';
+
+        const [layerBytes, nm, cl, sp, pa, pb, hm, clt, lf, hist] = await Promise.all([
           fetchLayerRgba(layer),
-          fetchAuxTextureRgba('heightmap'),
           fetchAuxTextureRgba('normalmap'),
           fetchAuxTextureRgba('clouds'),
           fetchAuxTextureRgba('specular'),
           fetchAuxTextureRgba('phys_a'),
           fetchAuxTextureRgba('phys_b'),
-          fetchAuxTextureRgba('life_frequency'),
-          fetchAuxTextureRgba('city_lights'),
+          need3d ? fetchAuxTextureRgba('heightmap') : Promise.resolve(null),
+          need3d ? fetchAuxTextureRgba('city_lights') : Promise.resolve(null),
+          needLife ? fetchAuxTextureRgba('life_frequency') : Promise.resolve(null),
           getHistory(),
         ]);
 
@@ -163,8 +230,47 @@ export function App() {
         if (genId === generationIdRef.current) setGenerating(false);
       }
     },
-    [config, layer],
+    [config, layer, viewMode, territoryViewMode],
   );
+
+  // Lazy-fetch 3D-only textures (heightmap & city lights) when entering 3D mode
+  useEffect(() => {
+    if (viewMode !== '3d' || !stats) return;
+    const needHm = !auxTextures.heightmap;
+    const needCl = !auxTextures.cityLights;
+    if (!needHm && !needCl) return;
+    const genId = generationIdRef.current;
+    Promise.all([
+      needHm ? fetchAuxTextureRgba('heightmap') : Promise.resolve(null),
+      needCl ? fetchAuxTextureRgba('city_lights') : Promise.resolve(null),
+    ])
+      .then(([hm, clt]) => {
+        if (genId !== generationIdRef.current) return;
+        setAuxTextures((prev) => ({
+          ...prev,
+          heightmap: hm ?? prev.heightmap,
+          cityLights: clt ?? prev.cityLights,
+        }));
+      })
+      .catch(() => {
+        // ignore transient fetch error
+      });
+  }, [viewMode, stats, auxTextures.heightmap, auxTextures.cityLights]);
+
+  // Lazy-fetch life frequency texture when switching to life_frequency mode
+  useEffect(() => {
+    if (layer !== 'territories' || territoryViewMode !== 'life_frequency' || !stats) return;
+    if (auxTextures.lifeFrequency) return;
+    const genId = generationIdRef.current;
+    fetchAuxTextureRgba('life_frequency')
+      .then((lf) => {
+        if (genId !== generationIdRef.current) return;
+        setAuxTextures((prev) => ({ ...prev, lifeFrequency: lf }));
+      })
+      .catch(() => {
+        // ignore transient fetch error
+      });
+  }, [layer, territoryViewMode, stats, auxTextures.lifeFrequency]);
 
   const handleUpdatePrefs = useCallback((next: AppPreferences) => {
     setPrefs(next);
@@ -295,41 +401,13 @@ export function App() {
     runGenerate(updated);
   }, [config, runGenerate]);
 
-  const queryCoord = useCallback(
-    async (coord: { lat: number; lon: number } | null, force = false) => {
-      if (!coord || !stats) {
-        if (!pinnedCoord) setInspection(null);
-        return;
-      }
-      const now = performance.now();
-      if (!force && now - inspectThrottleRef.current < 32) return;
-      inspectThrottleRef.current = now;
-      try {
-        const data = await inspectPoint(coord.lat, coord.lon);
-        setInspection(data);
-      } catch {
-        // ignore transient hover lookup error
-      }
-    },
-    [stats, pinnedCoord],
-  );
+  const handleHoverCoord = useCallback((coord: { lat: number; lon: number } | null) => {
+    onHoverRef.current?.(coord);
+  }, []);
 
-  const handleHoverCoord = useCallback(
-    (coord: { lat: number; lon: number } | null) => {
-      if (pinnedCoord) return;
-      queryCoord(coord);
-    },
-    [pinnedCoord, queryCoord],
-  );
-
-  const handlePinCoord = useCallback(
-    (coord: { lat: number; lon: number } | null) => {
-      setPinnedCoord(coord);
-      if (coord) queryCoord(coord, true);
-      else setInspection(null);
-    },
-    [queryCoord],
-  );
+  const handlePinCoord = useCallback((coord: { lat: number; lon: number } | null) => {
+    setPinnedCoord(coord);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -433,39 +511,49 @@ export function App() {
               onSwitchTo3D={() => setViewMode('3d')}
             />
           ) : (
-            <Globe3DCanvas
-              layerRgba={
-                layer === 'territories' && territoryViewMode === 'life_frequency'
-                  ? auxTextures.lifeFrequency ?? activeLayerRgba
-                  : activeLayerRgba
+            <Suspense
+              fallback={
+                <div className="h-full w-full flex items-center justify-center bg-[#0c0f14] text-xs text-[#95a0ae] gap-2">
+                  <Loader2 className="w-4 h-4 text-[#4f8cc9] animate-spin" />
+                  Carregando visualizador 3D...
+                </div>
               }
-              heightmapRgba={auxTextures.heightmap}
-              normalmapRgba={auxTextures.normalmap}
-              specularRgba={auxTextures.specular}
-              cloudsRgba={auxTextures.clouds}
-              physARgba={auxTextures.physA}
-              physBRgba={auxTextures.physB}
-              cityLightsRgba={auxTextures.cityLights}
-              texWidth={texSize.width}
-              texHeight={texSize.height}
-              layer={layer}
-              territoryViewMode={territoryViewMode}
-              satelliteStyle={prefs.satelliteStyle}
-              showClouds={showClouds}
-              textureQuality={prefs.textureQuality}
-              orbitalPostProcess={prefs.orbitalPostProcess}
-              stats={stats}
-              focusTarget={focusTarget}
-              onHoverCoord={handleHoverCoord}
-              onPinCoord={handlePinCoord}
-              onSwitchTo2D={() => setViewMode('2d')}
-            />
+            >
+              <Globe3DCanvas
+                layerRgba={
+                  layer === 'territories' && territoryViewMode === 'life_frequency'
+                    ? auxTextures.lifeFrequency ?? activeLayerRgba
+                    : activeLayerRgba
+                }
+                heightmapRgba={auxTextures.heightmap}
+                normalmapRgba={auxTextures.normalmap}
+                specularRgba={auxTextures.specular}
+                cloudsRgba={auxTextures.clouds}
+                physARgba={auxTextures.physA}
+                physBRgba={auxTextures.physB}
+                cityLightsRgba={auxTextures.cityLights}
+                texWidth={texSize.width}
+                texHeight={texSize.height}
+                layer={layer}
+                territoryViewMode={territoryViewMode}
+                satelliteStyle={prefs.satelliteStyle}
+                showClouds={showClouds}
+                textureQuality={prefs.textureQuality}
+                orbitalPostProcess={prefs.orbitalPostProcess}
+                stats={stats}
+                focusTarget={focusTarget}
+                onHoverCoord={handleHoverCoord}
+                onPinCoord={handlePinCoord}
+                onSwitchTo2D={() => setViewMode('2d')}
+              />
+            </Suspense>
           )}
 
-          <PointInspectorHud
-            data={inspection}
-            pinned={pinnedCoord !== null}
+          <PlanetPointInspector
+            stats={stats}
+            pinnedCoord={pinnedCoord}
             onClearPin={() => handlePinCoord(null)}
+            onHoverRef={onHoverRef}
           />
 
           {generating && (

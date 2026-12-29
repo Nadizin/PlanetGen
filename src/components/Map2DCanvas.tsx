@@ -447,6 +447,12 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   }>({ active: false, moved: false, startX: 0, startY: 0, startCx: 0, startCy: 0 });
 
   const hoverScreenRef = useRef<{ lat: number; lon: number } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const webglDirtyRef = useRef(true);
+  const renderFnsRef = useRef<{ webgl: () => void; overlay: () => void }>({
+    webgl: () => {},
+    overlay: () => {},
+  });
 
   const getScaleParams = useCallback((w: number, h: number) => {
     const baseHalfW = Math.min(w * 0.5 * 0.96, h * 0.5 * 1.92);
@@ -476,12 +482,11 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     [getScaleParams],
   );
 
-  const renderFrame = useCallback(() => {
+  const renderWebGL = useCallback(() => {
     const state = glStateRef.current;
     const glCanvas = glCanvasRef.current;
-    const overlay = overlayRef.current;
     const container = containerRef.current;
-    if (!state || !glCanvas || !overlay || !container) return;
+    if (!state || !glCanvas || !container) return;
 
     const dpr = window.devicePixelRatio || 1;
     const cssW = container.clientWidth;
@@ -493,10 +498,6 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     if (glCanvas.width !== pw || glCanvas.height !== ph) {
       glCanvas.width = pw;
       glCanvas.height = ph;
-    }
-    if (overlay.width !== pw || overlay.height !== ph) {
-      overlay.width = pw;
-      overlay.height = ph;
     }
 
     const v = viewRef.current;
@@ -587,7 +588,38 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     gl.uniform1f(state.uZoom, v.zoom);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }, [
+    layer,
+    projection,
+    showClouds,
+    stats,
+    physARgba,
+    physBRgba,
+    normalmapRgba,
+    textureQuality,
+    satelliteStyle,
+    orbitalPostProcess,
+    atlasReady,
+  ]);
 
+  const renderOverlay = useCallback(() => {
+    const overlay = overlayRef.current;
+    const container = containerRef.current;
+    if (!overlay || !container) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = container.clientWidth;
+    const cssH = container.clientHeight;
+    if (cssW <= 0 || cssH <= 0) return;
+
+    const pw = Math.round(cssW * dpr);
+    const ph = Math.round(cssH * dpr);
+    if (overlay.width !== pw || overlay.height !== ph) {
+      overlay.width = pw;
+      overlay.height = ph;
+    }
+
+    const v = viewRef.current;
     // 2D Cartographic overlay
     const ctx = overlay.getContext('2d');
     if (!ctx) return;
@@ -919,21 +951,32 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     layer,
     territoryViewMode,
     projection,
-    showClouds,
     showGrid,
     showLabels,
     showWind,
     stats,
     normToScreen,
     pinnedCoord,
-    physARgba,
-    physBRgba,
-    normalmapRgba,
-    textureQuality,
-    satelliteStyle,
-    orbitalPostProcess,
-    atlasReady,
   ]);
+
+  renderFnsRef.current = { webgl: renderWebGL, overlay: renderOverlay };
+
+  const scheduleRender = useCallback((webglDirty: boolean) => {
+    if (webglDirty) webglDirtyRef.current = true;
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      if (webglDirtyRef.current) {
+        webglDirtyRef.current = false;
+        renderFnsRef.current.webgl();
+      }
+      renderFnsRef.current.overlay();
+    });
+  }, []);
+
+  const renderFrame = useCallback(() => {
+    scheduleRender(true);
+  }, [scheduleRender]);
 
   // Initialize WebGL2
   useEffect(() => {
@@ -1060,6 +1103,10 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
 
     return () => {
       disposed = true;
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       ro.disconnect();
       gl.deleteTexture(mapTex);
       gl.deleteTexture(cloudTex);
@@ -1342,8 +1389,12 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   ]);
 
   useEffect(() => {
-    renderFrame();
-  }, [view, projection, showClouds, showGrid, showLabels, stats, pinnedCoord, layer, renderFrame]);
+    scheduleRender(true);
+  }, [view, projection, showClouds, stats, layer, renderWebGL, scheduleRender]);
+
+  useEffect(() => {
+    scheduleRender(false);
+  }, [showGrid, showLabels, showWind, pinnedCoord, territoryViewMode, renderOverlay, scheduleRender]);
 
   useEffect(() => {
     if (!focusTarget) return;
@@ -1396,7 +1447,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     const ll = inverseProject(n.nx, n.ny, projection);
     hoverScreenRef.current = ll;
     onHoverCoord(ll);
-    renderFrame();
+    scheduleRender(false);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1425,7 +1476,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     if (!dragRef.current.active) {
       hoverScreenRef.current = null;
       onHoverCoord(null);
-      renderFrame();
+      scheduleRender(false);
     }
   };
 
