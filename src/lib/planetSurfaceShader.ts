@@ -296,9 +296,10 @@ SurfaceEval evaluatePlanetSurface(
     // Volcanic world: fractured basalt + glowing blackbody lava fissures & pools
     MatSample bas = sampleMatAdaptive(albArr, pbrArr, 4, matUv, matDdx, matDdy, hexWeight);
     float crack = smoothstep(0.46, 0.12, bas.height);
-    float lavaPool = smoothstep(80.0, -240.0, elev);
-    float activeMask = clamp(max(lavaPool, smoothstep(0.48, 0.88, volc) * (0.28 + crack * 0.88)), 0.0, 1.0);
-    float heat = clamp(max(lavaPool * (0.62 + (1.0 - bas.height) * 0.38), volc * (0.35 + crack * 0.75)), 0.0, 1.0);
+    // Lava occupies volcanic basins and fissures, not every submerged pixel.
+    float lavaPool = smoothstep(0.70, 0.94, volc) * smoothstep(220.0, -180.0, elev);
+    float activeMask = clamp(max(lavaPool * (0.3 + crack * 0.7), smoothstep(0.60, 0.92, volc) * crack), 0.0, 1.0);
+    float heat = clamp(max(lavaPool * (0.48 + (1.0 - bas.height) * 0.42), volc * crack * 0.82), 0.0, 1.0);
 
     vec3 basaltCol = tintPhoto(bas.albedo, mix(vec3(0.14, 0.12, 0.11), vec3(0.32, 0.24, 0.20), smoothstep(0.2, 0.9, rockExp)), 0.68);
     vec3 lavaCol = blackbodyLava(heat);

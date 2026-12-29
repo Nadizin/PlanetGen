@@ -38,6 +38,7 @@
       <ul>
         <li><a href="#pre-requisitos">Pré-requisitos</a></li>
         <li><a href="#instalacao">Instalação</a></li>
+        <li><a href="#nixos">NixOS</a></li>
       </ul>
     </li>
     <li><a href="#uso">Uso</a></li>
@@ -132,6 +133,85 @@ Você pode baixar o executável pronto para Windows na aba de [Releases](https:/
 
    Os arquivos finais ficam em `src-tauri/target/release/` (e os instaladores em `src-tauri/target/release/bundle/`). No Windows, caso queira apenas o binário portátil sem instalador, use `npm run tauri build -- --no-bundle`.
 
+### NixOS
+
+No NixOS, o Tauri precisa do WebKitGTK e das bibliotecas GTK disponíveis durante a compilação e a execução. A forma mais prática é entrar em um shell temporário com as ferramentas do projeto.
+
+#### Opção 1: `nix-shell` com `shell.nix`
+
+*Na raiz do repositório:*
+
+Entre no ambiente e instale as dependências JavaScript:
+
+```bash
+nix-shell
+npm install
+```
+
+Para abrir o PlanetGen em modo de desenvolvimento:
+
+```bash
+npm run tauri dev
+```
+
+Para gerar os pacotes de produção:
+
+```bash
+npm run tauri build
+```
+
+Os artefatos Linux ficam em `src-tauri/target/release/bundle/` (por exemplo, `.deb` e `.AppImage`). O `nix-shell` deve permanecer aberto enquanto os comandos `npm run tauri ...` estiverem em execução.
+
+No NixOS, o `linuxdeploy` pode falhar ao processar bibliotecas do ambiente Nix. Para gerar o AppImage sem a etapa de `strip`, use:
+
+```bash
+NO_STRIP=true npm run tauri build -- --bundles appimage
+```
+
+O aviso do Vite sobre chunks maiores que 500 kB não interrompe a compilação. Se o comando ainda terminar com `failed to run linuxdeploy`, repita com `--verbose` e consulte as linhas anteriores ao erro para ver a causa específica.
+
+#### Opção 2: `nix shell` sem usar arquivo
+
+Se preferir não usar `shell.nix`, entre em um shell com os pacotes diretamente. Este comando requer flakes habilitados:
+
+```bash
+nix shell nixpkgs#nodejs_22 nixpkgs#rustc nixpkgs#cargo nixpkgs#pkg-config \
+  nixpkgs#gnumake nixpkgs#gcc nixpkgs#openssl nixpkgs#librsvg nixpkgs#xz \
+  nixpkgs#webkitgtk_4_1 nixpkgs#gtk3 nixpkgs#glib nixpkgs#libsoup_3 \
+  nixpkgs#libayatana-appindicator nixpkgs#wrapGAppsHook4
+```
+
+Dentro desse shell, execute `npm install` e depois `npm run tauri dev` ou `npm run tauri build`, conforme a etapa desejada. Se os flakes não estiverem habilitados, use a opção `nix-shell` acima.
+
+Confirme que a CLI local do Tauri foi instalada antes de iniciar:
+
+```bash
+npm exec tauri -- --version
+```
+
+Se aparecer `tauri: comando não encontrado`, instale novamente as dependências JavaScript na raiz do repositório e repita a checagem:
+
+```bash
+npm install
+npm exec tauri -- --version
+npm run tauri dev
+```
+
+Se o erro mencionar `liblzma.so.5`, confira se o pacote `xz` está no shell e reabra o ambiente com `nix-shell`. A CLI nativa do Tauri carrega essa biblioteca em tempo de execução no NixOS. Para erros de módulo ausente sem essa mensagem, confirme também que `npm install` terminou sem falhas e instalou `@tauri-apps/cli`.
+
+#### Instalar o aplicativo já compilado
+
+Se você baixou um `.AppImage` nas Releases, marque-o como executável e rode:
+
+```bash
+chmod +x PlanetGen_*.AppImage
+./PlanetGen_*.AppImage
+```
+
+O `.deb` é destinado a distribuições baseadas em Debian e não é o formato recomendado para instalar diretamente no NixOS. No NixOS, prefira o AppImage ou compile o projeto dentro do shell descrito acima.
+
+Se o WebKitGTK não for encontrado, confira se `pkg-config` e `webkitgtk_4_1` estão dentro do ambiente Nix antes de rodar o comando. Os requisitos de Linux usados nesta seção seguem o [guia oficial do Tauri](https://v2.tauri.app/start/prerequisites/) e a [página de Tauri no NixOS Wiki](https://wiki.nixos.org/wiki/Tauri).
+
 <p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
 
 ## Uso
@@ -189,6 +269,19 @@ Outras ações úteis:
 ```
 
 <p align="right">(<a href="#readme-top">voltar ao topo</a>)</p>
+
+## Releases automáticas
+
+O workflow [release.yml](.github/workflows/release.yml) compila os pacotes no GitHub Actions quando uma tag `v*` é enviada ao repositório. Ele cria uma release publicada com AppImage e `.deb` para Linux, além dos instaladores `.exe` (NSIS) e `.msi` para Windows.
+
+Antes de criar uma versão, mantenha o número de versão sincronizado em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`. Depois, crie e envie a tag correspondente:
+
+```bash
+git tag v0.5.0
+git push origin v0.5.0
+```
+
+Troque `0.5.0` pela versão preparada. Acompanhe o processo na aba **Actions** do GitHub; quando os dois builds terminarem, os arquivos estarão anexados à release da tag.
 
 ## Licença
 
