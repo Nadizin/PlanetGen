@@ -78,6 +78,17 @@ export const PointInspectorHud: React.FC<PointInspectorHudProps> = ({
             {data.windDirLabel} ({Math.round(data.windSpeedKmh)} km/h)
           </div>
         </div>
+        {(!data.isWater || data.populationDensityKm2 > 0) && (
+          <div className="col-span-2">
+            <span className="text-[#6c7785] text-[10px]">Frequência da vida / População</span>
+            <div className="text-[#e6ebf1] font-medium font-mono-data">
+              {data.lifeActivityLabel} ·{' '}
+              {data.populationDensityKm2 >= 1
+                ? `${Math.round(data.populationDensityKm2)} hab/km²`
+                : `${data.populationDensityKm2.toFixed(2)} hab/km²`}
+            </div>
+          </div>
+        )}
       </div>
 
       {(data.territoryName ||

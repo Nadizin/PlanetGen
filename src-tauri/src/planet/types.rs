@@ -308,6 +308,7 @@ pub struct CityInfo {
     pub lon: f32,
     /// 1 = capital, 2 = regional city, 3 = town/outpost
     pub tier: u8,
+    pub population: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,6 +322,8 @@ pub struct TileRequest {
     pub tile_width: u32,
     pub tile_height: u32,
     pub zoom: f32,
+    #[serde(default)]
+    pub life_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +337,8 @@ pub struct TerritoryInfo {
     pub area_km2: f64,
     pub land_share_pct: f32,
     pub population: u64,
+    pub density_per_km2: f32,
+    pub border_style: String,
     pub dominant_biome: String,
     pub mean_temp_c: f32,
 }
@@ -384,6 +389,32 @@ pub struct PlanetStats {
     pub highest_peak_m: f32,
     pub deepest_trench_m: f32,
     pub mean_elevation_m: f32,
+    // Contextual layer telemetry
+    pub mean_land_elevation_m: f32,
+    pub mean_ocean_depth_m: f32,
+    pub lowland_pct: f32,
+    pub highland_pct: f32,
+    pub mountain_pct: f32,
+    pub mean_ir_flux_w_m2: f32,
+    pub max_ir_flux_w_m2: f32,
+    pub thermal_anomaly_pct: f32,
+    pub mean_precipitation_mm_yr: f32,
+    pub max_precipitation_mm_yr: f32,
+    pub mean_land_moisture_pct: f32,
+    pub arid_land_pct: f32,
+    pub humid_land_pct: f32,
+    pub orographic_rain_pct: f32,
+    pub rain_shadow_pct: f32,
+    pub river_coverage_pct: f32,
+    pub mean_wind_speed_kmh: f32,
+    pub continental_plate_count: u32,
+    pub oceanic_plate_count: u32,
+    pub convergent_zone_pct: f32,
+    pub divergent_zone_pct: f32,
+    pub active_volcanism_pct: f32,
+    pub inhabited_land_pct: f32,
+    pub mean_population_density: f32,
+    pub peak_population_density: f32,
     pub plate_count: u32,
     pub territory_count: u32,
     pub estimated_population: u64,
@@ -422,6 +453,8 @@ pub struct PointInspection {
     pub wind_dir_label: String,
     pub wind_speed_kmh: f32,
     pub orographic_effect: f32,
+    pub population_density_km2: f32,
+    pub life_activity_label: String,
 }
 
 #[derive(Debug, Clone)]
@@ -445,6 +478,8 @@ pub struct PlanetGrid {
     pub erosion: Vec<f32>,
     pub territory_id: Vec<u16>,
     pub is_border: Vec<bool>,
+    pub population_density: Vec<f32>,
+    pub population_per_km2: Vec<f32>,
     pub cloud_density: Vec<f32>,
     pub plates: Vec<PlateMeta>,
     pub stats: PlanetStats,

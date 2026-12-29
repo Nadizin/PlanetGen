@@ -32,6 +32,7 @@ import {
   type PointInspection,
   type ProjectionType,
   type TerritoryInfo,
+  type TerritoryViewMode,
   type ViewMode,
 } from './lib/types';
 
@@ -53,6 +54,7 @@ export function App() {
     specular: Uint8Array | null;
     physA: Uint8Array | null;
     physB: Uint8Array | null;
+    lifeFrequency: Uint8Array | null;
   }>({
     heightmap: null,
     normalmap: null,
@@ -60,6 +62,7 @@ export function App() {
     specular: null,
     physA: null,
     physB: null,
+    lifeFrequency: null,
   });
 
   const layerCacheRef = useRef<Partial<Record<MapLayer, Uint8Array>>>({});
@@ -69,6 +72,7 @@ export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('2d');
   const [projection, setProjection] = useState<ProjectionType>(() => loadPreferences().defaultProjection);
   const [layer, setLayer] = useState<MapLayer>('satellite');
+  const [territoryViewMode, setTerritoryViewMode] = useState<TerritoryViewMode>('political');
   const [showClouds, setShowClouds] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
@@ -122,7 +126,7 @@ export function App() {
         setPinnedCoord(null);
         setInspection(null);
 
-        const [layerBytes, hm, nm, cl, sp, pa, pb, hist] = await Promise.all([
+        const [layerBytes, hm, nm, cl, sp, pa, pb, lf, hist] = await Promise.all([
           fetchLayerRgba(layer),
           fetchAuxTextureRgba('heightmap'),
           fetchAuxTextureRgba('normalmap'),
@@ -130,6 +134,7 @@ export function App() {
           fetchAuxTextureRgba('specular'),
           fetchAuxTextureRgba('phys_a'),
           fetchAuxTextureRgba('phys_b'),
+          fetchAuxTextureRgba('life_frequency'),
           getHistory(),
         ]);
 
@@ -143,6 +148,7 @@ export function App() {
           specular: sp,
           physA: pa,
           physB: pb,
+          lifeFrequency: lf,
         });
         setHistory(hist);
       } catch (err) {
@@ -234,10 +240,18 @@ export function App() {
       setExporting(true);
       setErrorMsg(null);
       try {
-        let targetRgba = layerCacheRef.current[opts.layer];
+        let targetRgba =
+          opts.layer === 'territories' && opts.territoryViewMode === 'life_frequency'
+            ? auxTextures.lifeFrequency
+            : layerCacheRef.current[opts.layer];
         if (!targetRgba) {
-          targetRgba = await fetchLayerRgba(opts.layer);
-          layerCacheRef.current[opts.layer] = targetRgba;
+          targetRgba =
+            opts.layer === 'territories' && opts.territoryViewMode === 'life_frequency'
+              ? await fetchAuxTextureRgba('life_frequency')
+              : await fetchLayerRgba(opts.layer);
+          if (!(opts.layer === 'territories' && opts.territoryViewMode === 'life_frequency')) {
+            layerCacheRef.current[opts.layer] = targetRgba;
+          }
         }
         const saved = await renderAndSaveExport(opts, {
           stats,
@@ -265,6 +279,10 @@ export function App() {
 
   const handleFocusTerritory = useCallback((t: TerritoryInfo) => {
     setFocusTarget({ lat: t.capitalLat, lon: t.capitalLon, ts: Date.now() });
+  }, []);
+
+  const handleFocusCoord = useCallback((lat: number, lon: number) => {
+    setFocusTarget({ lat, lon, ts: Date.now() });
   }, []);
 
   const handleEnableColonies = useCallback(() => {
@@ -336,6 +354,7 @@ export function App() {
         viewMode={viewMode}
         projection={projection}
         layer={layer}
+        territoryViewMode={territoryViewMode}
         satelliteStyle={prefs.satelliteStyle}
         showClouds={showClouds}
         showGrid={showGrid}
@@ -347,6 +366,7 @@ export function App() {
         onChangeViewMode={setViewMode}
         onChangeProjection={setProjection}
         onChangeLayer={handleLayerChange}
+        onChangeTerritoryViewMode={setTerritoryViewMode}
         onChangeSatelliteStyle={handleSatelliteStyleChange}
         onToggleClouds={() => setShowClouds((v) => !v)}
         onToggleGrid={() => setShowGrid((v) => !v)}
@@ -378,7 +398,11 @@ export function App() {
         <main className="relative flex-1 min-w-0 min-h-0 bg-[#0f1215]">
           {viewMode === '2d' ? (
             <Map2DCanvas
-              layerRgba={activeLayerRgba}
+              layerRgba={
+                layer === 'territories' && territoryViewMode === 'life_frequency'
+                  ? auxTextures.lifeFrequency ?? activeLayerRgba
+                  : activeLayerRgba
+              }
               heightmapRgba={auxTextures.heightmap}
               normalmapRgba={auxTextures.normalmap}
               specularRgba={auxTextures.specular}
@@ -388,6 +412,7 @@ export function App() {
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}
+              territoryViewMode={territoryViewMode}
               satelliteStyle={prefs.satelliteStyle}
               projection={projection}
               showClouds={showClouds}
@@ -405,7 +430,11 @@ export function App() {
             />
           ) : (
             <Globe3DCanvas
-              layerRgba={activeLayerRgba}
+              layerRgba={
+                layer === 'territories' && territoryViewMode === 'life_frequency'
+                  ? auxTextures.lifeFrequency ?? activeLayerRgba
+                  : activeLayerRgba
+              }
               heightmapRgba={auxTextures.heightmap}
               normalmapRgba={auxTextures.normalmap}
               specularRgba={auxTextures.specular}
@@ -415,6 +444,7 @@ export function App() {
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}
+              territoryViewMode={territoryViewMode}
               satelliteStyle={prefs.satelliteStyle}
               showClouds={showClouds}
               textureQuality={prefs.textureQuality}
@@ -456,7 +486,12 @@ export function App() {
         {rightOpen && (
           <PlanetStatsPanel
             stats={stats}
+            activeLayer={layer}
+            projection={projection}
+            territoryViewMode={territoryViewMode}
+            onChangeTerritoryViewMode={setTerritoryViewMode}
             onFocusTerritory={handleFocusTerritory}
+            onFocusCoord={handleFocusCoord}
             onEnableColonies={handleEnableColonies}
           />
         )}
@@ -472,6 +507,7 @@ export function App() {
       <ExportModal
         open={exportOpen}
         defaultLayer={layer}
+        defaultTerritoryViewMode={territoryViewMode}
         defaultSatelliteStyle={prefs.satelliteStyle}
         defaultProjection={projection}
         defaultClouds={showClouds}

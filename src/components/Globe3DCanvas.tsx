@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Sun, Pause, Play, RotateCcw, Map as MapIcon, Wind, Grid } from 'lucide-react';
-import type { MapLayer, PlanetStats } from '../lib/types';
+import type { MapLayer, PlanetStats, TerritoryViewMode } from '../lib/types';
 import type { SatelliteStyle, TextureQuality } from '../lib/preferences';
 import { getLayerLegend } from '../lib/legends';
 import { createThreeGeoArrayTextures, loadGeoAtlasArrays } from '../lib/geoAtlas';
@@ -23,6 +23,7 @@ interface Globe3DCanvasProps {
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
+  territoryViewMode: TerritoryViewMode;
   satelliteStyle: SatelliteStyle;
   showClouds: boolean;
   textureQuality: TextureQuality;
@@ -87,6 +88,15 @@ out vec4 fragColor;
 
 ${PLANET_SURFACE_GLSL}
 
+// Prevent mipmap seam line along the SphereGeometry ±180° longitude wrap
+vec4 sampleEquirectSeamFree(sampler2D tex, vec2 uv) {
+  vec2 dx = dFdx(uv);
+  vec2 dy = dFdy(uv);
+  if (abs(dx.x) > 0.5) dx.x -= sign(dx.x);
+  if (abs(dy.x) > 0.5) dy.x -= sign(dy.x);
+  return textureGrad(tex, uv, dx, dy);
+}
+
 void main() {
   vec3 Ngeom = normalize(vWorldNormal);
   vec3 V = normalize(cameraPosition - vWorldPos);
@@ -99,24 +109,14 @@ void main() {
   vec3 T = normalize(cross(upRef, Ngeom));
   vec3 B = normalize(cross(Ngeom, T));
 
+  vec3 pObj = normalize(vObjPos);
+  vec3 dPdx = dFdx(pObj);
+  vec3 dPdy = dFdy(pObj);
+
   if (uUseRealSatellite > 0.5) {
-    // Polar-free hybrid UV: continuous equirectangular below 60°, polar planar cap above 60°
-    vec3 pObj = normalize(vObjPos);
-    vec2 eqUv = vUv * vec2(12.0, 6.0);
-    vec2 polUv = pObj.xz * 3.8;
-    vec2 eqDdx = dFdx(eqUv);
-    vec2 eqDdy = dFdy(eqUv);
-    vec2 polDdx = dFdx(polUv);
-    vec2 polDdy = dFdy(polUv);
-    float polBlend = smoothstep(0.76, 0.90, abs(pObj.y));
-
-    vec2 matUv = polBlend > 0.5 ? polUv : eqUv;
-    vec2 matDdx = polBlend > 0.5 ? polDdx : eqDdx;
-    vec2 matDdy = polBlend > 0.5 ? polDdy : eqDdy;
-
     float hexWeight = smoothstep(uHexStartDist, uHexEndDist, uCamDist);
-    vec4 physA = texture(uPhysA, vUv);
-    vec4 physB = texture(uPhysB, vUv);
+    vec4 physA = sampleEquirectSeamFree(uPhysA, vUv);
+    vec4 physB = sampleEquirectSeamFree(uPhysB, vUv);
 
     SurfaceEval se = evaluatePlanetSurface(
       uPlanetClass,
@@ -124,13 +124,13 @@ void main() {
       physB,
       uGeoAlbedo,
       uGeoPbr,
-      matUv,
-      matDdx,
-      matDdy,
+      pObj,
+      dPdx,
+      dPdy,
       hexWeight
     );
 
-    vec3 macroN = texture(uNormalMap, vUv).rgb * 2.0 - 1.0;
+    vec3 macroN = sampleEquirectSeamFree(uNormalMap, vUv).rgb * 2.0 - 1.0;
     float microStr = mix(0.45, 0.85, hexWeight);
     vec3 pertN = normalize(
       Ngeom
@@ -171,8 +171,8 @@ void main() {
   }
 
   // Analytical layer rendering (Elevation, Infrared, Water, Biomes, Tectonics, Territories, Atlas)
-  vec3 baseCol = texture(uBaseLayer, vUv).rgb;
-  vec3 macroN = texture(uNormalMap, vUv).rgb * 2.0 - 1.0;
+  vec3 baseCol = sampleEquirectSeamFree(uBaseLayer, vUv).rgb;
+  vec3 macroN = sampleEquirectSeamFree(uNormalMap, vUv).rgb * 2.0 - 1.0;
   vec3 pertN = normalize(Ngeom + T * (macroN.x * 0.5) + B * (-macroN.y * 0.5));
   if (uAnalytical > 0.5) {
     float ndl = max(dot(pertN, L), 0.0);
@@ -294,6 +294,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
   texWidth,
   texHeight,
   layer,
+  territoryViewMode,
   satelliteStyle,
   showClouds,
   textureQuality,
@@ -831,7 +832,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     setAutoRotate(false);
   }, [focusTarget]);
 
-  const legend = getLayerLegend(layer, stats);
+  const legend = getLayerLegend(layer, stats, territoryViewMode);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0c0f14]">
@@ -981,6 +982,19 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
               {legend.midLabel && <span>{legend.midLabel}</span>}
               <span>{legend.maxLabel}</span>
             </div>
+          </div>
+        )}
+        {legend.swatches && (
+          <div className="mt-1.5 grid grid-cols-1 gap-1">
+            {legend.swatches.map((s) => (
+              <div key={s.label} className="flex items-center gap-1.5 text-[10px] text-[#95a0ae]">
+                <span
+                  className="w-2.5 h-2.5 rounded-[2px] shrink-0 border border-white/15"
+                  style={{ backgroundColor: s.color }}
+                />
+                <span className="truncate">{s.label}</span>
+              </div>
+            ))}
           </div>
         )}
       </div>

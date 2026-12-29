@@ -34,6 +34,7 @@ export type ProjectionType =
   | 'natural_earth';
 
 export type ViewMode = '2d' | '3d';
+export type TerritoryViewMode = 'political' | 'life_frequency';
 
 export interface CustomPhysicsConfig {
   radiusEarth: number;
@@ -130,6 +131,7 @@ export interface CityInfo {
   lat: number;
   lon: number;
   tier: number;
+  population: number;
 }
 
 export interface TileRequest {
@@ -141,6 +143,7 @@ export interface TileRequest {
   tileWidth: number;
   tileHeight: number;
   zoom: number;
+  lifeMode?: boolean;
 }
 
 export interface TerritoryInfo {
@@ -152,6 +155,8 @@ export interface TerritoryInfo {
   areaKm2: number;
   landSharePct: number;
   population: number;
+  densityPerKm2: number;
+  borderStyle: string;
   dominantBiome: string;
   meanTempC: number;
 }
@@ -187,6 +192,31 @@ export interface PlanetStats {
   highestPeakM: number;
   deepestTrenchM: number;
   meanElevationM: number;
+  meanLandElevationM: number;
+  meanOceanDepthM: number;
+  lowlandPct: number;
+  highlandPct: number;
+  mountainPct: number;
+  meanIrFluxWM2: number;
+  maxIrFluxWM2: number;
+  thermalAnomalyPct: number;
+  meanPrecipitationMmYr: number;
+  maxPrecipitationMmYr: number;
+  meanLandMoisturePct: number;
+  aridLandPct: number;
+  humidLandPct: number;
+  orographicRainPct: number;
+  rainShadowPct: number;
+  riverCoveragePct: number;
+  meanWindSpeedKmh: number;
+  continentalPlateCount: number;
+  oceanicPlateCount: number;
+  convergentZonePct: number;
+  divergentZonePct: number;
+  activeVolcanismPct: number;
+  inhabitedLandPct: number;
+  meanPopulationDensity: number;
+  peakPopulationDensity: number;
   plateCount: number;
   territoryCount: number;
   estimatedPopulation: number;
@@ -223,6 +253,8 @@ export interface PointInspection {
   windDirLabel: string;
   windSpeedKmh: number;
   orographicEffect: number;
+  populationDensityKm2: number;
+  lifeActivityLabel: string;
 }
 
 export interface GenerateResult {

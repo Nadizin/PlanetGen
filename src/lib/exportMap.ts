@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
-import type { MapLayer, PlanetStats, ProjectionType, TerritoryInfo } from './types';
+import type {
+  MapLayer,
+  PlanetStats,
+  ProjectionType,
+  TerritoryInfo,
+  TerritoryViewMode,
+} from './types';
 import type { SatelliteStyle, TextureQuality } from './preferences';
 import { forwardProject } from './projections';
 import { getTerrainDetailTexture } from './detailTexture';
@@ -20,6 +26,7 @@ export type ExportResolution = 1024 | 2048 | 4096 | 8192;
 
 export interface ExportOptions {
   layer: MapLayer;
+  territoryViewMode?: TerritoryViewMode;
   satelliteStyle: SatelliteStyle;
   projection: ProjectionType;
   width: ExportResolution;
@@ -85,23 +92,21 @@ const float MAX_MERC = 2.68190567;
 
 ${PLANET_SURFACE_GLSL}
 
-bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
+bool inverseMap(vec2 n, int proj, out vec2 uv, out vec2 uvCont, out float edgeAlpha) {
   edgeAlpha = 1.0;
   float pxScale = max(fwidth(n.x), fwidth(n.y));
   if (abs(n.y) > 1.0 + pxScale) return false;
 
   if (proj == 0) {
-    float wx = mod(n.x + 1.0, 2.0);
-    if (wx < 0.0) wx += 2.0;
-    uv = vec2(wx * 0.5, 0.5 - clamp(n.y, -1.0, 1.0) * 0.5);
+    uvCont = vec2((n.x + 1.0) * 0.5, 0.5 - clamp(n.y, -1.0, 1.0) * 0.5);
+    uv = vec2(fract(uvCont.x), uvCont.y);
     edgeAlpha = 1.0 - smoothstep(1.0 - pxScale, 1.0 + pxScale, abs(n.y));
     return edgeAlpha > 0.005;
   } else if (proj == 3) {
     float y = clamp(n.y, -1.0, 1.0) * MAX_MERC;
     float phi = 2.0 * atan(exp(y)) - PI * 0.5;
-    float wx = mod(n.x + 1.0, 2.0);
-    if (wx < 0.0) wx += 2.0;
-    uv = vec2(wx * 0.5, 0.5 - phi / PI);
+    uvCont = vec2((n.x + 1.0) * 0.5, 0.5 - phi / PI);
+    uv = vec2(fract(uvCont.x), uvCont.y);
     edgeAlpha = 1.0 - smoothstep(1.0 - pxScale, 1.0 + pxScale, abs(n.y));
     return edgeAlpha > 0.005;
   } else if (proj == 2) {
@@ -116,6 +121,7 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
     float phi = asin(sinPhi);
     float lonNorm = clamp(n.x / cosT, -1.0, 1.0);
     uv = vec2(lonNorm * 0.5 + 0.5, 0.5 - phi / PI);
+    uvCont = uv;
     return true;
   } else if (proj == 4) {
     float targetY = clamp(n.y, -1.0, 1.0) * 1.4223;
@@ -137,6 +143,7 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
     if (edgeAlpha <= 0.005) return false;
     float lonNorm = clamp(n.x / xMax, -1.0, 1.0);
     uv = vec2(lonNorm * 0.5 + 0.5, 0.5 - phi / PI);
+    uvCont = uv;
     return true;
   } else {
     float absNy = clamp(abs(n.y), 0.0, 1.0);
@@ -156,6 +163,7 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
     float lonNorm = clamp(n.x / xScale, -1.0, 1.0);
     float latNorm = sign(n.y) * u;
     uv = vec2(lonNorm * 0.5 + 0.5, 0.5 - latNorm * 0.5);
+    uvCont = uv;
     return true;
   }
 }
@@ -166,35 +174,37 @@ void main() {
   float gy = u_tileRect.y + (1.0 - v_uv.y) * u_tileRect.w;
   vec2 n = vec2(gx * 2.0 - 1.0, 1.0 - gy * 2.0);
   vec3 bg = vec3(0.058, 0.070, 0.082);
-  vec2 uv;
+  vec2 uv = vec2(0.5);
+  vec2 uvCont = vec2(0.5);
   float edgeAlpha;
-  if (!inverseMap(n, u_proj, uv, edgeAlpha)) {
+  bool inside = inverseMap(n, u_proj, uv, uvCont, edgeAlpha);
+  uv.y = clamp(uv.y, 0.0005, 0.9995);
+  uvCont.y = uv.y;
+  vec3 spherePos = uvToSpherePos(uvCont);
+  vec3 dPdx = dFdx(spherePos);
+  vec3 dPdy = dFdy(spherePos);
+  if (!inside) {
     outColor = vec4(bg, 1.0);
     return;
   }
-  uv.y = clamp(uv.y, 0.0005, 0.9995);
-
-  vec2 matUv = uv * vec2(18.0, 9.0);
-  vec2 matDdx = dFdx(matUv);
-  vec2 matDdy = dFdy(matUv);
 
   vec4 mapCol;
   if (u_useRealSatellite > 0.5) {
-    vec4 physA = texture(u_physA, uv);
-    vec4 physB = texture(u_physB, uv);
+    vec4 physA = texture(u_physA, uvCont);
+    vec4 physB = texture(u_physB, uvCont);
     SurfaceEval se = evaluatePlanetSurface(
       u_planetClass,
       physA,
       physB,
       u_geoAlbedo,
       u_geoPbr,
-      matUv,
-      matDdx,
-      matDdy,
+      spherePos,
+      dPdx,
+      dPdy,
       u_hexWeight
     );
 
-    vec3 macroN = texture(u_normalMap, uv).rgb * 2.0 - 1.0;
+    vec3 macroN = texture(u_normalMap, uvCont).rgb * 2.0 - 1.0;
     vec3 norm = normalize(vec3(
       macroN.x * 1.15 + se.microNxy.x * 0.48,
       -macroN.y * 1.15 + se.microNxy.y * 0.48,
@@ -219,13 +229,13 @@ void main() {
     float viewHaze = 0.06 + (1.0 - se.isWater) * 0.04;
     mapCol = vec4(applyOrbitalPost(lit, se.emissive, u_atmosColor, u_atmosDensity, viewHaze, u_postProcess), 1.0);
   } else {
-    mapCol = texture(u_map, uv);
+    mapCol = texture(u_map, uvCont);
     if (u_detailStrength > 0.01) {
-      float rough = texture(u_specular, uv).r;
+      float rough = texture(u_specular, uvCont).r;
       float landMask = smoothstep(0.35, 0.72, rough);
       if (landMask > 0.01) {
-        vec4 dMacro = texture(u_detail, uv * vec2(26.0, 13.0));
-        vec4 dMicro = texture(u_detail, uv * vec2(92.0, 46.0));
+        vec4 dMacro = texture(u_detail, uvCont * vec2(26.0, 13.0));
+        vec4 dMicro = texture(u_detail, uvCont * vec2(92.0, 46.0));
         float grain = (dMacro.g * 0.55 + dMicro.g * 0.45) - 0.5;
         float ridge = dMacro.r * 0.55 + dMicro.r * 0.45;
         float shadeMod = 1.0 + (grain * 0.16 + (ridge - 0.5) * 0.14) * u_detailStrength * landMask;
@@ -235,7 +245,7 @@ void main() {
   }
 
   if (u_showClouds > 0.5) {
-    vec4 cloud = texture(u_clouds, uv);
+    vec4 cloud = texture(u_clouds, uvCont);
     mapCol.rgb = mix(mapCol.rgb, cloud.rgb, cloud.a * 0.85);
   }
 
@@ -395,13 +405,24 @@ function drawExportOverlay(
       const n = forwardProject(t.capitalLat, t.capitalLon, opts.projection);
       if (!n) return;
       const p = normToPx(n.nx, n.ny, w, h);
-      ctx.fillStyle = '#e6ebf1';
-      ctx.strokeStyle = 'rgba(15, 18, 21, 0.9)';
-      ctx.lineWidth = 2 * scale;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 2.8 * scale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      if (opts.layer === 'territories') {
+        const isLife = opts.territoryViewMode === 'life_frequency';
+        ctx.fillStyle = '#fbbf24';
+        ctx.strokeStyle = isLife ? '#dc3258' : 'rgba(15, 18, 21, 0.9)';
+        ctx.lineWidth = (isLife ? 1.8 : 2) * scale;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, (isLife ? 4.0 : 3.4) * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#e6ebf1';
+        ctx.strokeStyle = 'rgba(15, 18, 21, 0.9)';
+        ctx.lineWidth = 2 * scale;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.8 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       ctx.lineWidth = 3 * scale;
       ctx.strokeStyle = 'rgba(15, 18, 21, 0.88)';
@@ -410,6 +431,23 @@ function drawExportOverlay(
       ctx.fillText(t.name, p.x, p.y - 10 * scale);
     };
     for (const t of stats.territories) drawT(t);
+
+    if (opts.layer === 'territories' && stats.cities && stats.cities.length > 0) {
+      for (const c of stats.cities) {
+        if (c.tier === 1) continue;
+        if (opts.territoryViewMode !== 'life_frequency' && c.tier > 2) continue;
+        const n = forwardProject(c.lat, c.lon, opts.projection);
+        if (!n) continue;
+        const p = normToPx(n.nx, n.ny, w, h);
+        ctx.fillStyle = c.tier === 2 ? '#fb923c' : '#7dd3fc';
+        ctx.strokeStyle = 'rgba(15, 18, 21, 0.9)';
+        ctx.lineWidth = 1.4 * scale;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, (c.tier === 2 ? 2.8 : 2.0) * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
   }
 
   if (
@@ -490,7 +528,12 @@ export async function renderAndSaveExport(
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
-  const styleSuffix = opts.layer === 'satellite' ? `-${opts.satelliteStyle}` : '';
+  const styleSuffix =
+    opts.layer === 'satellite'
+      ? `-${opts.satelliteStyle}`
+      : opts.layer === 'territories' && opts.territoryViewMode === 'life_frequency'
+        ? '-vida'
+        : '';
   const defaultPath = `${safeName || 'planet'}-${opts.layer}${styleSuffix}-${opts.width}x${opts.width / 2}.${ext}`;
 
   const filePath = await save({

@@ -241,13 +241,31 @@ fn realistic_surface_rgb(
             );
         }
         PlanetClass::Volcanic => {
-            let lava_t = smoothstep(-250.0, 40.0, -elev).max(smoothstep(0.60, 0.88, volc));
-            let crust = lerp_rgb_f([44.0, 38.0, 36.0], [92.0, 74.0, 64.0], rock_strata * 0.7 + (1.0 - w_edge.min(1.0)) * 0.3);
-            let crack = smoothstep(0.10, 0.0, w_edge);
-            let crust_cracked = lerp_rgb_f(crust, [216.0, 78.0, 22.0], crack * volc * 0.85);
-            let lava = lerp_rgb_f([198.0, 58.0, 16.0], [250.0, 186.0, 54.0], (volc * 0.82 + grain * 0.28).clamp(0.0, 1.0));
-            let c = lerp_rgb_f(crust_cracked, lava, lava_t);
-            micro_bump = (rock_strata - 0.5) * 0.26 * (1.0 - lava_t);
+            // Cooled dark basalt & ash plains, localized magma basins with floating crust plates,
+            // and narrow incandescent tectonic fissures.
+            let ash_tone = lerp_rgb_f(
+                [28.0, 26.0, 26.0],
+                [64.0, 52.0, 46.0],
+                (rock_strata * 0.65 + (elev.max(0.0) / 4200.0).clamp(0.0, 1.0) * 0.35).clamp(0.0, 1.0),
+            );
+            let basin = smoothstep(140.0, -240.0, elev) * smoothstep(0.62, 0.90, volc);
+            let crust_plates = smoothstep(0.05, 0.22, w_edge);
+            let basin_lava = basin * (1.0 - crust_plates * 0.72);
+            let fissure = smoothstep(0.07, 0.0, w_edge) * smoothstep(0.52, 0.86, volc);
+            let lava_t = (basin_lava + fissure * 0.85).clamp(0.0, 1.0);
+
+            // Darken cooled plates floating inside magma basins for sharp geological contrast
+            let cooled = lerp_rgb_f(ash_tone, [16.0, 15.0, 15.0], basin * crust_plates * 0.75);
+            let heat = (basin_lava * (0.55 + (1.0 - crust_plates) * 0.35) + fissure * (0.68 + volc * 0.28) + grain * 0.08).clamp(0.0, 1.0);
+            let lava = if heat < 0.45 {
+                lerp_rgb_f([24.0, 12.0, 10.0], [124.0, 22.0, 8.0], heat / 0.45)
+            } else if heat < 0.78 {
+                lerp_rgb_f([124.0, 22.0, 8.0], [218.0, 66.0, 14.0], (heat - 0.45) / 0.33)
+            } else {
+                lerp_rgb_f([218.0, 66.0, 14.0], [252.0, 184.0, 60.0], (heat - 0.78) / 0.22)
+            };
+            let c = lerp_rgb_f(cooled, lava, lava_t);
+            micro_bump = (rock_strata - 0.5) * 0.28 * (1.0 - lava_t * 0.85);
             return (
                 [c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8],
                 micro_bump,
@@ -414,12 +432,12 @@ fn realistic_surface_rgb(
         let valley_green = erosion * (1.0 - slope_rock * 0.7) * smoothstep(0.0, 22.0, temp) * 0.28;
         land = lerp_rgb_f(land, [68.0, 104.0, 56.0], valley_green);
 
-        if river > 0.44 {
-            let bank_t = smoothstep(0.44, 0.66, river) * (1.0 - m * 0.55);
-            land = lerp_rgb_f(land, [58.0, 98.0, 52.0], bank_t * 0.48);
-            if river > 0.58 {
-                let rt = smoothstep(0.58, 0.88, river);
-                land = lerp_rgb_f(land, [38.0, 106.0, 158.0], 0.56 + rt * 0.42);
+        if river > 0.36 {
+            let bank_t = smoothstep(0.36, 0.62, river) * (1.0 - m * 0.55);
+            land = lerp_rgb_f(land, [52.0, 92.0, 46.0], bank_t * 0.44);
+            if river > 0.46 {
+                let rt = smoothstep(0.46, 0.84, river);
+                land = lerp_rgb_f(land, [32.0, 98.0, 152.0], rt * 0.92);
             }
         }
     }
@@ -769,9 +787,13 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                                 (col[1] as f32 * s).clamp(0.0, 255.0) as u8,
                                 (col[2] as f32 * s).clamp(0.0, 255.0) as u8,
                             ];
-                            if river > 0.48 && has_water {
-                                let rt = smoothstep(0.48, 0.84, river);
-                                col = lerp_rgb(col, [120, 206, 236], 0.50 + rt * 0.45);
+                            if river > 0.36 && has_water {
+                                let bank_t = smoothstep(0.36, 0.60, river);
+                                col = lerp_rgb(col, [42, 112, 154], bank_t * 0.35);
+                                if river > 0.46 {
+                                    let rt = smoothstep(0.46, 0.84, river);
+                                    col = lerp_rgb(col, [118, 206, 238], rt * 0.92);
+                                }
                             }
                             col
                         }
@@ -828,8 +850,9 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                             ];
                             if border_a > 0.02 {
                                 col = lerp_rgb(col, [12, 16, 22], border_a);
-                            } else if elev > 0.0 && river > 0.62 && has_water {
-                                col = lerp_rgb(col, [44, 114, 166], 0.50);
+                            } else if elev > 0.0 && river > 0.48 && has_water {
+                                let rt = smoothstep(0.48, 0.84, river);
+                                col = lerp_rgb(col, [40, 110, 164], rt * 0.72);
                             }
                             col
                         }
@@ -855,9 +878,9 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                             if (elev > 980.0 && elev < 1030.0) || (elev > 2470.0 && elev < 2530.0) {
                                 col = lerp_rgb(col, [96, 78, 62], 0.24);
                             }
-                            if elev > 0.0 && river > 0.52 && has_water {
-                                let rt = smoothstep(0.52, 0.84, river);
-                                col = lerp_rgb(col, [42, 108, 168], 0.58 + rt * 0.38);
+                            if elev > 0.0 && river > 0.46 && has_water {
+                                let rt = smoothstep(0.46, 0.84, river);
+                                col = lerp_rgb(col, [42, 108, 168], rt * 0.90);
                             }
                             let is_coast = has_water
                                 && (grid.elevation_m[y * w + xp] < 0.0
@@ -1028,9 +1051,13 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                                 (col[1] as f32 * s).clamp(0.0, 255.0) as u8,
                                 (col[2] as f32 * s).clamp(0.0, 255.0) as u8,
                             ];
-                            if river > 0.46 && has_water {
-                                let rt = smoothstep(0.46, 0.82, river);
-                                col = lerp_rgb(col, [120, 206, 236], 0.50 + rt * 0.45);
+                            if river > 0.36 && has_water {
+                                let bank_t = smoothstep(0.36, 0.60, river);
+                                col = lerp_rgb(col, [42, 112, 154], bank_t * 0.35);
+                                if river > 0.46 {
+                                    let rt = smoothstep(0.46, 0.84, river);
+                                    col = lerp_rgb(col, [118, 206, 238], rt * 0.92);
+                                }
                             }
                             col
                         }
@@ -1069,7 +1096,33 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                     MapLayer::Territories => {
                         if has_water && elev < -14.0 {
                             let depth_t = ((elev + 5200.0) / 5200.0).clamp(0.0, 1.0);
-                            lerp_rgb([16, 26, 42], [36, 62, 88], depth_t)
+                            if req.life_mode {
+                                lerp_rgb([14, 24, 38], [28, 48, 72], depth_t)
+                            } else {
+                                lerp_rgb([16, 26, 42], [36, 62, 88], depth_t)
+                            }
+                        } else if req.life_mode {
+                            let (_tc, border_a) = sample_territory_smooth(grid, u, v, p, zoom, &terr_colors);
+                            let dens = sample_bilinear(&grid.population_density, gw, gh, u, v);
+                            let mut col = life_frequency_color(dens);
+                            let sh = 0.80 + 0.22 * shade;
+                            col = [
+                                (col[0] as f32 * sh).clamp(0.0, 255.0) as u8,
+                                (col[1] as f32 * sh).clamp(0.0, 255.0) as u8,
+                                (col[2] as f32 * sh).clamp(0.0, 255.0) as u8,
+                            ];
+                            if has_water && elev < 18.0 {
+                                let ocean = lerp_rgb([14, 24, 38], [28, 48, 72], 0.95);
+                                let coast_blend = smoothstep(-14.0, 18.0, elev);
+                                col = lerp_rgb(ocean, col, coast_blend);
+                            }
+                            if border_a > 0.04 {
+                                col = lerp_rgb(col, [232, 238, 245], border_a * 0.65);
+                            } else if elev > 0.0 && river > 0.48 && has_water {
+                                let rt = smoothstep(0.48, 0.84, river);
+                                col = lerp_rgb(col, [70, 134, 178], rt * 0.45);
+                            }
+                            col
                         } else {
                             let (tc, border_a) = sample_territory_smooth(grid, u, v, p, zoom, &terr_colors);
                             let mut col = lerp_rgb([92, 96, 102], tc, 0.70);
@@ -1085,8 +1138,9 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                             }
                             if border_a > 0.02 {
                                 col = lerp_rgb(col, [12, 16, 22], border_a * 0.96);
-                            } else if elev > 0.0 && river > 0.58 && has_water {
-                                col = lerp_rgb(col, [44, 114, 166], 0.55);
+                            } else if elev > 0.0 && river > 0.48 && has_water {
+                                let rt = smoothstep(0.48, 0.84, river);
+                                col = lerp_rgb(col, [40, 110, 164], rt * 0.72);
                             }
                             col
                         }
@@ -1115,9 +1169,9 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                                 let ocean = atlas_ocean_color(-20.0);
                                 let cb = smoothstep(-12.0, 16.0, elev);
                                 col = lerp_rgb(ocean, col, cb);
-                            } else if elev > 0.0 && river > 0.50 && has_water {
-                                let rt = smoothstep(0.50, 0.82, river);
-                                col = lerp_rgb(col, [42, 108, 168], 0.58 + rt * 0.38);
+                            } else if elev > 0.0 && river > 0.46 && has_water {
+                                let rt = smoothstep(0.46, 0.84, river);
+                                col = lerp_rgb(col, [42, 108, 168], rt * 0.90);
                             }
                             let is_coast = has_water
                                 && elev >= 0.0
@@ -1140,6 +1194,88 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
         .collect();
 
     let mut out = Vec::with_capacity(tw * th * 4);
+    for r in rows {
+        out.extend(r);
+    }
+    out
+}
+
+/// Cartographic life-frequency ("Frequência da Vida") palette without night lights.
+pub fn life_frequency_color(t: f32) -> [u8; 3] {
+    const STOPS: &[(f32, [u8; 3])] = &[
+        (0.00, [37, 44, 52]),   // #252c34 uninhabited
+        (0.15, [44, 94, 99]),   // #2c5e63 sparse
+        (0.38, [94, 166, 102]), // #5ea666 low-moderate
+        (0.62, [224, 190, 83]), // #e0be53 moderate-high
+        (0.82, [230, 120, 53]), // #e67835 high concentration
+        (1.00, [220, 50, 88]),  // #dc3258 urban pole / peak activity
+    ];
+    sample_gradient(STOPS, t)
+}
+
+/// Renders the "Frequência da Vida" population-density layer with subtle borders and rivers.
+pub fn render_life_frequency_rgba(grid: &PlanetGrid) -> Vec<u8> {
+    let w = grid.width as usize;
+    let h = grid.height as usize;
+    let has_water = grid.stats.planet_class.has_liquid_water();
+
+    let rows: Vec<Vec<u8>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            let mut row = Vec::with_capacity(w * 4);
+            for x in 0..w {
+                let idx = y * w + x;
+                let xm = (x + w - 1) % w;
+                let xp = (x + 1) % w;
+                let elev = grid.elevation_m[idx];
+
+                let rgb = if elev < 0.0 && has_water {
+                    let depth_t = ((elev + 5200.0) / 5200.0).clamp(0.0, 1.0);
+                    lerp_rgb([14, 24, 38], [28, 48, 72], depth_t)
+                } else {
+                    let dx_m = grid.elevation_m[y * w + xp] - grid.elevation_m[y * w + xm];
+                    let dy_m = grid.elevation_m[yp * w + x] - grid.elevation_m[ym * w + x];
+                    let (shade, _slope, tint) = swiss_shade(dx_m, dy_m, 1480.0, 1.35, grid.erosion[idx]);
+                    let dens = grid.population_density.get(idx).copied().unwrap_or(0.0);
+                    let mut col = life_frequency_color(dens);
+                    let sh = 0.78 + 0.24 * shade;
+                    col = [
+                        (col[0] as f32 * sh * 0.6 + col[0] as f32 * tint[0] * 0.4).clamp(0.0, 255.0) as u8,
+                        (col[1] as f32 * sh * 0.6 + col[1] as f32 * tint[1] * 0.4).clamp(0.0, 255.0) as u8,
+                        (col[2] as f32 * sh * 0.6 + col[2] as f32 * tint[2] * 0.4).clamp(0.0, 255.0) as u8,
+                    ];
+
+                    let river = grid.river_flow[idx];
+                    if has_water && river > 0.48 {
+                        let rt = smoothstep(0.48, 0.84, river);
+                        col = lerp_rgb(col, [70, 134, 178], rt * 0.45);
+                    }
+
+                    let tid = grid.territory_id[idx];
+                    if tid != 0 {
+                        let is_t_edge = (grid.territory_id[y * w + xm] != 0 && grid.territory_id[y * w + xm] != tid)
+                            || (grid.territory_id[y * w + xp] != 0 && grid.territory_id[y * w + xp] != tid)
+                            || (grid.territory_id[ym * w + x] != 0 && grid.territory_id[ym * w + x] != tid)
+                            || (grid.territory_id[yp * w + x] != 0 && grid.territory_id[yp * w + x] != tid);
+                        if is_t_edge {
+                            col = lerp_rgb(col, [232, 238, 245], 0.56);
+                        }
+                    }
+                    col
+                };
+
+                row.push(rgb[0]);
+                row.push(rgb[1]);
+                row.push(rgb[2]);
+                row.push(255);
+            }
+            row
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(w * h * 4);
     for r in rows {
         out.extend(r);
     }

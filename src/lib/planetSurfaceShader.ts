@@ -108,13 +108,47 @@ float decodeElev(float r) {
 
 vec3 blackbodyLava(float t) {
   float x = clamp(t, 0.0, 1.0);
-  vec3 c0 = vec3(0.08, 0.01, 0.005);
-  vec3 c1 = vec3(0.85, 0.14, 0.02);
-  vec3 c2 = vec3(1.15, 0.48, 0.06);
-  vec3 c3 = vec3(1.35, 1.02, 0.42);
-  if (x < 0.35) return mix(c0, c1, x / 0.35);
-  if (x < 0.72) return mix(c1, c2, (x - 0.35) / 0.37);
-  return mix(c2, c3, (x - 0.72) / 0.28);
+  vec3 c0 = vec3(0.05, 0.015, 0.01);
+  vec3 c1 = vec3(0.56, 0.08, 0.02);
+  vec3 c2 = vec3(1.05, 0.28, 0.04);
+  vec3 c3 = vec3(1.38, 0.88, 0.26);
+  if (x < 0.38) return mix(c0, c1, x / 0.38);
+  if (x < 0.78) return mix(c1, c2, (x - 0.38) / 0.40);
+  return mix(c2, c3, (x - 0.78) / 0.22);
+}
+
+vec3 pgHash33(vec3 p) {
+  p = vec3(
+    dot(p, vec3(127.1, 311.7, 74.7)),
+    dot(p, vec3(269.5, 183.3, 246.1)),
+    dot(p, vec3(113.5, 271.9, 124.6))
+  );
+  return fract(sin(p) * 43758.5453123);
+}
+
+// Seamless 3D Worley edge distance for cooled pahoehoe basalt plates & fissures
+float pgCellularEdge3D(vec3 p) {
+  vec3 n = floor(p);
+  vec3 f = fract(p);
+  float d1 = 8.0;
+  float d2 = 8.0;
+  for (int k = -1; k <= 1; k++) {
+    for (int j = -1; j <= 1; j++) {
+      for (int i = -1; i <= 1; i++) {
+        vec3 g = vec3(float(i), float(j), float(k));
+        vec3 o = pgHash33(n + g);
+        vec3 r = g + o - f;
+        float d = dot(r, r);
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+    }
+  }
+  return sqrt(max(d2, 0.0)) - sqrt(max(d1, 0.0));
 }
 
 vec3 acesFilmic(vec3 x) {
@@ -227,6 +261,72 @@ MatSample sampleMatAdaptive(
   return outM;
 }
 
+vec3 uvToSpherePos(vec2 uv) {
+  float lon = uv.x * 6.28318530718 - 3.14159265359;
+  float lat = (0.5 - uv.y) * 3.14159265359;
+  float cl = cos(lat);
+  return vec3(cl * cos(lon), sin(lat), cl * sin(lon));
+}
+
+// Seamless spherical triplanar sampling (zero ±180° seam, zero polar pinching)
+MatSample sampleMatSpherical(
+  sampler2DArray albArr,
+  sampler2DArray pbrArr,
+  int id,
+  vec3 spherePos,
+  vec3 dPdx,
+  vec3 dPdy,
+  float hexWeight
+) {
+  const float TRI_SCALE = 5.4;
+  vec3 w = pow(max(abs(spherePos), vec3(1e-4)), vec3(5.5));
+  w /= max(w.x + w.y + w.z, 1e-4);
+
+  vec3 alb = vec3(0.0);
+  float h = 0.0;
+  vec2 nxy = vec2(0.0);
+  float rough = 0.0;
+  float ao = 0.0;
+  float wSum = 0.0;
+
+  if (w.x > 0.04) {
+    MatSample sx = sampleMatAdaptive(albArr, pbrArr, id, spherePos.yz * TRI_SCALE, dPdx.yz * TRI_SCALE, dPdy.yz * TRI_SCALE, hexWeight);
+    alb += sx.albedo * w.x;
+    h += sx.height * w.x;
+    nxy += sx.nxy * w.x;
+    rough += sx.rough * w.x;
+    ao += sx.ao * w.x;
+    wSum += w.x;
+  }
+  if (w.y > 0.04) {
+    MatSample sy = sampleMatAdaptive(albArr, pbrArr, id, spherePos.xz * TRI_SCALE, dPdx.xz * TRI_SCALE, dPdy.xz * TRI_SCALE, hexWeight);
+    alb += sy.albedo * w.y;
+    h += sy.height * w.y;
+    nxy += sy.nxy * w.y;
+    rough += sy.rough * w.y;
+    ao += sy.ao * w.y;
+    wSum += w.y;
+  }
+  if (w.z > 0.04) {
+    MatSample sz = sampleMatAdaptive(albArr, pbrArr, id, spherePos.xy * TRI_SCALE, dPdx.xy * TRI_SCALE, dPdy.xy * TRI_SCALE, hexWeight);
+    alb += sz.albedo * w.z;
+    h += sz.height * w.z;
+    nxy += sz.nxy * w.z;
+    rough += sz.rough * w.z;
+    ao += sz.ao * w.z;
+    wSum += w.z;
+  }
+
+  float inv = 1.0 / max(wSum, 1e-4);
+  MatSample outM;
+  outM.albedo = alb * inv;
+  outM.height = h * inv;
+  outM.nxy = nxy * inv;
+  outM.rough = rough * inv;
+  outM.ao = ao * inv;
+  return outM;
+}
+
 vec3 tintPhoto(vec3 photoRgb, vec3 targetColor, float strength) {
   float lum = dot(photoRgb, vec3(0.2126, 0.7152, 0.0722));
   // Preserve photographic micro-contrast around neutral mid-tone (~0.56)
@@ -255,9 +355,9 @@ SurfaceEval evaluatePlanetSurface(
   vec4 physB,
   sampler2DArray albArr,
   sampler2DArray pbrArr,
-  vec2 matUv,
-  vec2 matDdx,
-  vec2 matDdy,
+  vec3 spherePos,
+  vec3 dPdx,
+  vec3 dPdy,
   float hexWeight
 ) {
   float elev = decodeElev(physA.r);
@@ -279,8 +379,8 @@ SurfaceEval evaluatePlanetSurface(
   // Exotic / uninhabited worlds
   if (planetClass == 9) {
     // Barren cratered rocky world (no atmosphere, matte regolith)
-    MatSample reg = sampleMatAdaptive(albArr, pbrArr, 6, matUv, matDdx, matDdy, hexWeight);
-    MatSample rok = sampleMatAdaptive(albArr, pbrArr, 3, matUv, matDdx, matDdy, hexWeight);
+    MatSample reg = sampleMatSpherical(albArr, pbrArr, 6, spherePos, dPdx, dPdy, hexWeight);
+    MatSample rok = sampleMatSpherical(albArr, pbrArr, 3, spherePos, dPdx, dPdy, hexWeight);
     float w = smoothstep(0.28, 0.78, rockExp);
     MatSample m = blendTop2(reg, rok, w);
     float elevTone = smoothstep(-2500.0, 4800.0, elev);
@@ -293,27 +393,53 @@ SurfaceEval evaluatePlanetSurface(
   }
 
   if (planetClass == 7) {
-    // Volcanic world: fractured basalt + glowing blackbody lava fissures & pools
-    MatSample bas = sampleMatAdaptive(albArr, pbrArr, 4, matUv, matDdx, matDdy, hexWeight);
-    float crack = smoothstep(0.46, 0.12, bas.height);
-    float lavaPool = smoothstep(80.0, -240.0, elev);
-    float activeMask = clamp(max(lavaPool, smoothstep(0.48, 0.88, volc) * (0.28 + crack * 0.88)), 0.0, 1.0);
-    float heat = clamp(max(lavaPool * (0.62 + (1.0 - bas.height) * 0.38), volc * (0.35 + crack * 0.75)), 0.0, 1.0);
+    // Volcanic world: cooled dark basalt & ash plains, localized magma basins with
+    // floating solidified crust plates (pahoehoe), and narrow incandescent rift fissures.
+    MatSample bas = sampleMatSpherical(albArr, pbrArr, 4, spherePos, dPdx, dPdy, hexWeight);
+    MatSample rok = sampleMatSpherical(albArr, pbrArr, 3, spherePos, dPdx, dPdy, hexWeight * 0.5);
+    MatSample m = blendTop2(bas, rok, smoothstep(0.32, 0.82, rockExp));
 
-    vec3 basaltCol = tintPhoto(bas.albedo, mix(vec3(0.14, 0.12, 0.11), vec3(0.32, 0.24, 0.20), smoothstep(0.2, 0.9, rockExp)), 0.68);
+    vec3 warp = vec3(
+      sin(spherePos.y * 19.0 + spherePos.z * 13.0),
+      sin(spherePos.z * 17.0 + spherePos.x * 15.0),
+      sin(spherePos.x * 21.0 + spherePos.y * 11.0)
+    ) * 0.08;
+    float plateEdge = pgCellularEdge3D((spherePos + warp) * 18.0);
+    float fineCrack = smoothstep(0.34, 0.09, bas.height);
+
+    float lavaBasin = smoothstep(140.0, -240.0, elev) * smoothstep(0.62, 0.92, volc);
+    float crustPlates = smoothstep(0.05, 0.22, plateEdge);
+    float basinLava = lavaBasin * (1.0 - crustPlates * 0.72);
+    float fissure = smoothstep(0.075, 0.0, plateEdge) * smoothstep(0.50, 0.86, volc);
+    float microVein = fineCrack * smoothstep(0.64, 0.94, volc) * 0.48;
+
+    float activeMask = clamp(basinLava + fissure * 0.88 + microVein, 0.0, 1.0);
+    float heat = clamp(
+      basinLava * (0.55 + (1.0 - crustPlates) * 0.35 + (1.0 - bas.height) * 0.14)
+      + fissure * (0.68 + volc * 0.30)
+      + microVein * 0.55,
+      0.0,
+      1.0
+    );
+
+    vec3 ashTint = mix(vec3(0.11, 0.10, 0.10), vec3(0.24, 0.20, 0.18), smoothstep(0.15, 0.90, rockExp));
+    vec3 basaltCol = tintPhoto(m.albedo, ashTint, 0.76);
+    // Slightly darker cooled basalt plates inside lava basins
+    basaltCol = mix(basaltCol, vec3(0.06, 0.055, 0.055), lavaBasin * crustPlates * 0.75);
+
     vec3 lavaCol = blackbodyLava(heat);
-    res.albedo = mix(basaltCol, lavaCol * 0.35, activeMask);
-    res.emissive = lavaCol * activeMask * 1.45;
-    res.microNxy = bas.nxy * (1.2 - lavaPool * 0.9);
-    res.roughness = mix(clamp(0.72 + bas.rough * 0.22, 0.62, 0.96), 0.34, lavaPool);
-    res.ao = mix(bas.ao, 1.0, activeMask);
+    res.albedo = mix(basaltCol, lavaCol * 0.24, activeMask);
+    res.emissive = lavaCol * smoothstep(0.12, 0.95, activeMask) * 1.15;
+    res.microNxy = m.nxy * (1.15 - basinLava * 0.88);
+    res.roughness = mix(clamp(0.78 + m.rough * 0.20, 0.72, 0.97), 0.32, basinLava);
+    res.ao = mix(m.ao, 1.0, activeMask * 0.85);
     return res;
   }
 
   if (planetClass == 10) {
     // Toxic greenhouse world: sulfuric pools + cracked ochre/olive crusts
     if (elev < 0.0) {
-      MatSample bed = sampleMatAdaptive(albArr, pbrArr, 7, matUv, matDdx, matDdy, hexWeight * 0.5);
+      MatSample bed = sampleMatSpherical(albArr, pbrArr, 7, spherePos, dPdx, dPdy, hexWeight * 0.5);
       float d = smoothstep(-3200.0, 0.0, elev);
       vec3 pool = mix(vec3(0.28, 0.32, 0.09), vec3(0.58, 0.60, 0.18), d);
       res.albedo = tintPhoto(bed.albedo, pool, 0.78);
@@ -323,8 +449,8 @@ SurfaceEval evaluatePlanetSurface(
       res.isWater = 0.75;
       return res;
     }
-    MatSample bas = sampleMatAdaptive(albArr, pbrArr, 4, matUv, matDdx, matDdy, hexWeight);
-    MatSample rok = sampleMatAdaptive(albArr, pbrArr, 3, matUv, matDdx, matDdy, hexWeight);
+    MatSample bas = sampleMatSpherical(albArr, pbrArr, 4, spherePos, dPdx, dPdy, hexWeight);
+    MatSample rok = sampleMatSpherical(albArr, pbrArr, 3, spherePos, dPdx, dPdy, hexWeight);
     MatSample m = blendTop2(bas, rok, smoothstep(0.32, 0.80, rockExp));
     vec3 t = mix(vec3(0.45, 0.41, 0.22), vec3(0.28, 0.26, 0.18), smoothstep(1800.0, 4200.0, elev));
     res.albedo = tintPhoto(m.albedo, t, 0.74);
@@ -336,7 +462,7 @@ SurfaceEval evaluatePlanetSurface(
 
   if (planetClass == 8) {
     // Frozen glacial world: fractured ice + cyan crevasses + exposed dark rock cliffs
-    MatSample ice = sampleMatAdaptive(albArr, pbrArr, 5, matUv, matDdx, matDdy, hexWeight);
+    MatSample ice = sampleMatSpherical(albArr, pbrArr, 5, spherePos, dPdx, dPdy, hexWeight);
     float crevasse = smoothstep(0.48, 0.16, ice.height);
     vec3 iceTint = mix(vec3(0.62, 0.76, 0.88), vec3(0.88, 0.93, 0.97), smoothstep(-38.0, -4.0, temp));
     vec3 col = tintPhoto(ice.albedo, iceTint, 0.65);
@@ -344,7 +470,7 @@ SurfaceEval evaluatePlanetSurface(
 
     float rockMix = smoothstep(0.42, 0.86, rockExp);
     if (rockMix > 0.04) {
-      MatSample rok = sampleMatSimple(albArr, pbrArr, 3, matUv, matDdx, matDdy);
+      MatSample rok = sampleMatSpherical(albArr, pbrArr, 3, spherePos, dPdx, dPdy, 0.0);
       col = mix(col, tintPhoto(rok.albedo, vec3(0.28, 0.30, 0.35), 0.72), rockMix * 0.82);
       res.roughness = mix(clamp(0.24 + ice.rough * 0.26, 0.20, 0.55), 0.86, rockMix);
     } else {
@@ -379,7 +505,7 @@ SurfaceEval evaluatePlanetSurface(
 
     // Sea ice / coastal Antarctic-style ice shelves (only sampled when active!)
     if (iceMask > 0.02) {
-      MatSample ice = sampleMatAdaptive(albArr, pbrArr, 5, matUv, matDdx, matDdy, hexWeight * 0.65);
+      MatSample ice = sampleMatSpherical(albArr, pbrArr, 5, spherePos, dPdx, dPdy, hexWeight * 0.65);
       float crev = smoothstep(0.48, 0.18, ice.height);
       vec3 iceCol = tintPhoto(ice.albedo, vec3(0.84, 0.90, 0.94), 0.55);
       iceCol = mix(iceCol, vec3(0.32, 0.50, 0.64), crev * 0.38 * (1.0 - iceMask * 0.5));
@@ -404,8 +530,8 @@ SurfaceEval evaluatePlanetSurface(
   bool isMars = (planetClass == 5);
   bool isArid = (planetClass == 6);
 
-  // Subtle organic moisture breakup so desert/steppe/forest boundaries feather naturally
-  float mWarp = sin(matUv.x * 0.45 + cos(matUv.y * 0.38)) * 0.035;
+  // Seamless 3D organic moisture breakup so desert/steppe/forest boundaries feather naturally
+  float mWarp = sin(spherePos.x * 11.0 + cos(spherePos.y * 13.0) + sin(spherePos.z * 9.0)) * 0.032;
   float m = clamp(moist + mWarp, 0.0, 1.0);
 
   float altRock = smoothstep(1750.0, 3450.0, elev);
@@ -475,36 +601,38 @@ SurfaceEval evaluatePlanetSurface(
 
   float t12 = clamp(max(w2, 0.0) / max(w1 + max(w2, 0.0), 1e-4), 0.0, 1.0);
 
-  MatSample sA = sampleMatAdaptive(albArr, pbrArr, matA, matUv, matDdx, matDdy, hexWeight);
-  MatSample sB = sampleMatAdaptive(albArr, pbrArr, matB, matUv, matDdx, matDdy, hexWeight);
+  MatSample sA = sampleMatSpherical(albArr, pbrArr, matA, spherePos, dPdx, dPdy, hexWeight);
+  MatSample sB = sampleMatSpherical(albArr, pbrArr, matB, spherePos, dPdx, dPdy, hexWeight);
   MatSample mBlend = blendTop2(sA, sB, t12);
 
   vec3 landCol = tintPhoto(mBlend.albedo, biomeCol, 0.72);
   float landRough = clamp(mix(0.68, 0.94, mBlend.rough), 0.62, 0.96);
   vec2 landNxy = mBlend.nxy * mix(0.65, 1.10, rockW);
 
-  // Rivers on land
-  if (hasWater && riverOrPlume > 0.56 && iceMask < 0.65) {
-    float rt = smoothstep(0.56, 0.86, riverOrPlume);
-    landCol = mix(landCol, vec3(0.13, 0.36, 0.56), 0.48 + rt * 0.44);
-    landRough = mix(landRough, 0.18, 0.6 + rt * 0.35);
+  // Rivers on land with soft riparian vegetation bank
+  if (hasWater && riverOrPlume > 0.36 && iceMask < 0.65) {
+    float bankT = smoothstep(0.36, 0.62, riverOrPlume) * (1.0 - m * 0.55);
+    landCol = mix(landCol, vec3(0.18, 0.30, 0.16), bankT * 0.42);
+    float rt = smoothstep(0.46, 0.84, riverOrPlume);
+    landCol = mix(landCol, vec3(0.10, 0.32, 0.52), rt * 0.88);
+    landRough = mix(landRough, 0.17, rt * 0.92);
   }
 
-  // Active hotspot volcanic basalt & incandescent caldera fissures
-  if (volc > 0.52) {
-    MatSample bas = sampleMatSimple(albArr, pbrArr, 4, matUv, matDdx, matDdy);
-    float vt = smoothstep(0.52, 0.90, volc);
-    float crack = smoothstep(0.42, 0.10, bas.height);
-    vec3 basCol = tintPhoto(bas.albedo, vec3(0.17, 0.15, 0.14), 0.72);
-    landCol = mix(landCol, basCol, vt * (1.0 - iceMask * 0.45) * 0.78);
+  // Active hotspot volcanic basalt & subtle caldera fissures
+  if (volc > 0.56) {
+    MatSample bas = sampleMatSpherical(albArr, pbrArr, 4, spherePos, dPdx, dPdy, 0.0);
+    float vt = smoothstep(0.56, 0.92, volc);
+    float crack = smoothstep(0.36, 0.08, bas.height);
+    vec3 basCol = tintPhoto(bas.albedo, vec3(0.12, 0.11, 0.11), 0.76);
+    landCol = mix(landCol, basCol, vt * (1.0 - iceMask * 0.45) * 0.82);
     landNxy = mix(landNxy, bas.nxy * 1.1, vt * 0.75);
-    float glow = smoothstep(0.68, 0.98, volc) * (0.18 + crack * 0.9);
-    res.emissive = blackbodyLava(glow) * glow * 1.25;
+    float glow = smoothstep(0.76, 0.99, volc) * crack;
+    res.emissive = blackbodyLava(glow) * glow * 0.95;
   }
 
   // Polar ice sheets & alpine snowline (only sampled when active!)
   if (iceMask > 0.02) {
-    MatSample ice = sampleMatAdaptive(albArr, pbrArr, 5, matUv, matDdx, matDdy, hexWeight * 0.65);
+    MatSample ice = sampleMatSpherical(albArr, pbrArr, 5, spherePos, dPdx, dPdy, hexWeight * 0.65);
     float snowW = clamp(iceMask * (1.0 - rockW * 0.22), 0.0, 1.0);
     vec3 snowCol = tintPhoto(ice.albedo, vec3(0.88, 0.91, 0.94), 0.52);
     landCol = mix(landCol, snowCol, snowW);

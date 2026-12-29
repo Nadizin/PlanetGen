@@ -5,6 +5,7 @@ import {
   PROJECTIONS,
   type MapLayer,
   type ProjectionType,
+  type TerritoryViewMode,
 } from '../lib/types';
 import type { SatelliteStyle, TextureQuality } from '../lib/preferences';
 import type { ExportFormat, ExportOptions, ExportResolution } from '../lib/exportMap';
@@ -12,6 +13,7 @@ import type { ExportFormat, ExportOptions, ExportResolution } from '../lib/expor
 interface ExportModalProps {
   open: boolean;
   defaultLayer: MapLayer;
+  defaultTerritoryViewMode: TerritoryViewMode;
   defaultSatelliteStyle: SatelliteStyle;
   defaultProjection: ProjectionType;
   defaultClouds: boolean;
@@ -41,6 +43,7 @@ const FORMATS: { id: ExportFormat; label: string }[] = [
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   defaultLayer,
+  defaultTerritoryViewMode,
   defaultSatelliteStyle,
   defaultProjection,
   defaultClouds,
@@ -54,6 +57,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
 }) => {
   const [layer, setLayer] = useState<MapLayer>(defaultLayer);
+  const [territoryViewMode, setTerritoryViewMode] = useState<TerritoryViewMode>(
+    defaultTerritoryViewMode,
+  );
   const [satelliteStyle, setSatelliteStyle] = useState<SatelliteStyle>(defaultSatelliteStyle);
   const [projection, setProjection] = useState<ProjectionType>(defaultProjection);
   const [width, setWidth] = useState<ExportResolution>(2048);
@@ -67,6 +73,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setLayer(defaultLayer);
+    setTerritoryViewMode(defaultTerritoryViewMode);
     setSatelliteStyle(defaultSatelliteStyle);
     setProjection(defaultProjection);
     setIncludeClouds(defaultClouds);
@@ -77,6 +84,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }, [
     open,
     defaultLayer,
+    defaultTerritoryViewMode,
     defaultSatelliteStyle,
     defaultProjection,
     defaultClouds,
@@ -159,6 +167,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     onClick={() => setSatelliteStyle(opt.id)}
                     className={`text-left px-2.5 py-2 rounded-sm border transition-colors ${
                       satelliteStyle === opt.id
+                        ? 'bg-[#1c2128] border-[#4f8cc9] text-[#e6ebf1]'
+                        : 'bg-[#0f1215] border-[#2a313b] text-[#95a0ae] hover:text-[#e6ebf1]'
+                    }`}
+                  >
+                    <div className="font-medium">{opt.label}</div>
+                    <div className="text-[10px] text-[#6c7785] mt-0.5">{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Territory submode */}
+          {layer === 'territories' && (
+            <div>
+              <div className="font-medium text-[#e6ebf1] mb-1">Modo de Territórios</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'political', label: 'Político', desc: 'Fronteiras e nações' },
+                    { id: 'life_frequency', label: 'Frequência da Vida', desc: 'Densidade e cidades' },
+                  ] as { id: TerritoryViewMode; label: string; desc: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => setTerritoryViewMode(opt.id)}
+                    className={`text-left px-2.5 py-2 rounded-sm border transition-colors ${
+                      territoryViewMode === opt.id
                         ? 'bg-[#1c2128] border-[#4f8cc9] text-[#e6ebf1]'
                         : 'bg-[#0f1215] border-[#2a313b] text-[#95a0ae] hover:text-[#e6ebf1]'
                     }`}
@@ -303,6 +339,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               onClick={() =>
                 onExport({
                   layer,
+                  territoryViewMode,
                   satelliteStyle,
                   projection,
                   width,

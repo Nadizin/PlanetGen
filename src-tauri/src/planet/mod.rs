@@ -99,6 +99,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         &tect.elevation_m,
         &clim.temperature_c,
         &clim.moisture,
+        &clim.coastal_shelf,
         &clim.biome_id,
         &clim.river_flow,
         clim.radius_km,
@@ -107,14 +108,39 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         config.force_territories,
     );
 
-    // Aggregate global statistics weighted by cos(lat) for spherical accuracy
+    // Aggregate global & contextual statistics weighted by cos(lat) for spherical accuracy
     let w = width as usize;
     let h = height as usize;
     let mut weight_sum = 0.0f64;
+    let mut land_w = 0.0f64;
+    let mut ocean_w = 0.0f64;
     let mut water_w = 0.0f64;
     let mut ice_w = 0.0f64;
     let mut elev_sum = 0.0f64;
+    let mut land_elev_sum = 0.0f64;
+    let mut ocean_depth_sum = 0.0f64;
+    let mut lowland_w = 0.0f64;
+    let mut highland_w = 0.0f64;
+    let mut mountain_w = 0.0f64;
     let mut temp_sum = 0.0f64;
+    let mut ir_sum = 0.0f64;
+    let mut max_ir = 0.0f32;
+    let mut thermal_anom_w = 0.0f64;
+    let mut precip_sum = 0.0f64;
+    let mut max_precip = 0.0f32;
+    let mut land_moist_sum = 0.0f64;
+    let mut arid_land_w = 0.0f64;
+    let mut humid_land_w = 0.0f64;
+    let mut oro_rain_w = 0.0f64;
+    let mut rain_shadow_w = 0.0f64;
+    let mut river_w = 0.0f64;
+    let mut wind_speed_sum = 0.0f64;
+    let mut conv_w = 0.0f64;
+    let mut div_w = 0.0f64;
+    let mut active_volc_w = 0.0f64;
+    let mut inhabited_land_w = 0.0f64;
+    let mut pop_dens_sum = 0.0f64;
+    let mut peak_pop_dens = 0.0f32;
     let mut min_t = f32::INFINITY;
     let mut max_t = f32::NEG_INFINITY;
     let mut min_e = f32::INFINITY;
@@ -129,11 +155,36 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
             let idx = y * w + x;
             let e = tect.elevation_m[idx];
             let t = clim.temperature_c[idx];
+            let m = clim.moisture[idx];
             let b = clim.biome_id[idx];
+            let stress = tect.tectonic_stress[idx];
+            let volc = tect.volcanism[idx];
+            let wu = clim.wind_u[idx];
+            let wv = clim.wind_v[idx];
 
             weight_sum += cw;
             elev_sum += (e as f64) * cw;
             temp_sum += (t as f64) * cw;
+
+            let tk = ((t + 273.15).max(0.0)) as f64;
+            let ir = (0.96 * STEFAN_BOLTZMANN * tk.powi(4)) as f32;
+            ir_sum += (ir as f64) * cw;
+            if ir > max_ir {
+                max_ir = ir;
+            }
+            if volc > 0.52 {
+                thermal_anom_w += cw;
+                active_volc_w += cw;
+            }
+            if stress > 0.18 {
+                conv_w += cw;
+            } else if stress < -0.18 {
+                div_w += cw;
+            }
+
+            let ws = (wu * wu + wv * wv).sqrt() * 38.0;
+            wind_speed_sum += (ws as f64) * cw;
+
             if t < min_t {
                 min_t = t;
             }
@@ -148,6 +199,47 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
             }
             if has_water && e < 0.0 {
                 water_w += cw;
+                ocean_w += cw;
+                ocean_depth_sum += (-e as f64) * cw;
+            } else if e > 0.0 || !has_water {
+                land_w += cw;
+                land_elev_sum += (e.max(0.0) as f64) * cw;
+                if e < 800.0 {
+                    lowland_w += cw;
+                } else if e < 2200.0 {
+                    highland_w += cw;
+                } else {
+                    mountain_w += cw;
+                }
+
+                let precip = m * 2850.0;
+                precip_sum += (precip as f64) * cw;
+                if precip > max_precip {
+                    max_precip = precip;
+                }
+                land_moist_sum += (m as f64) * cw;
+                if m < 0.30 {
+                    arid_land_w += cw;
+                } else if m > 0.62 {
+                    humid_land_w += cw;
+                }
+                if clim.orographic_effect[idx] > 0.22 {
+                    oro_rain_w += cw;
+                } else if clim.orographic_effect[idx] < -0.22 {
+                    rain_shadow_w += cw;
+                }
+                if has_water && clim.river_flow[idx] > 0.46 {
+                    river_w += cw;
+                }
+
+                let pd = terr.population_per_km2[idx];
+                pop_dens_sum += (pd as f64) * cw;
+                if pd > peak_pop_dens {
+                    peak_pop_dens = pd;
+                }
+                if pd >= 1.5 || (!planet_class.is_habitable() && pd >= 0.5) {
+                    inhabited_land_w += cw;
+                }
             }
             if matches!(b, BIOME_POLAR_ICE | BIOME_SEA_ICE | BIOME_SNOW_PEAKS) {
                 ice_w += cw;
@@ -159,6 +251,10 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
     let water_pct = ((water_w / weight_sum) * 100.0) as f32;
     let ice_pct = ((ice_w / weight_sum) * 100.0) as f32;
     let land_pct = (100.0 - water_pct).max(0.0);
+    let land_den = land_w.max(1e-6);
+    let ocean_den = ocean_w.max(1e-6);
+    let continental_plate_count = tect.plates.iter().filter(|p| p.is_continental).count() as u32;
+    let oceanic_plate_count = (tect.plates.len() as u32).saturating_sub(continental_plate_count);
 
     let mut biome_breakdown: Vec<BiomeShare> = biome_weights
         .into_iter()
@@ -209,6 +305,31 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         highest_peak_m: max_e,
         deepest_trench_m: min_e,
         mean_elevation_m: (elev_sum / weight_sum) as f32,
+        mean_land_elevation_m: if land_w > 0.0 { (land_elev_sum / land_den) as f32 } else { 0.0 },
+        mean_ocean_depth_m: if ocean_w > 0.0 { (ocean_depth_sum / ocean_den) as f32 } else { 0.0 },
+        lowland_pct: if land_w > 0.0 { ((lowland_w / land_den) * 100.0) as f32 } else { 0.0 },
+        highland_pct: if land_w > 0.0 { ((highland_w / land_den) * 100.0) as f32 } else { 0.0 },
+        mountain_pct: if land_w > 0.0 { ((mountain_w / land_den) * 100.0) as f32 } else { 0.0 },
+        mean_ir_flux_w_m2: (ir_sum / weight_sum) as f32,
+        max_ir_flux_w_m2: max_ir,
+        thermal_anomaly_pct: ((thermal_anom_w / weight_sum) * 100.0) as f32,
+        mean_precipitation_mm_yr: if land_w > 0.0 { (precip_sum / land_den) as f32 } else { 0.0 },
+        max_precipitation_mm_yr: max_precip,
+        mean_land_moisture_pct: if land_w > 0.0 { ((land_moist_sum / land_den) * 100.0) as f32 } else { 0.0 },
+        arid_land_pct: if land_w > 0.0 { ((arid_land_w / land_den) * 100.0) as f32 } else { 0.0 },
+        humid_land_pct: if land_w > 0.0 { ((humid_land_w / land_den) * 100.0) as f32 } else { 0.0 },
+        orographic_rain_pct: if land_w > 0.0 { ((oro_rain_w / land_den) * 100.0) as f32 } else { 0.0 },
+        rain_shadow_pct: if land_w > 0.0 { ((rain_shadow_w / land_den) * 100.0) as f32 } else { 0.0 },
+        river_coverage_pct: if land_w > 0.0 { ((river_w / land_den) * 100.0) as f32 } else { 0.0 },
+        mean_wind_speed_kmh: (wind_speed_sum / weight_sum) as f32,
+        continental_plate_count,
+        oceanic_plate_count,
+        convergent_zone_pct: ((conv_w / weight_sum) * 100.0) as f32,
+        divergent_zone_pct: ((div_w / weight_sum) * 100.0) as f32,
+        active_volcanism_pct: ((active_volc_w / weight_sum) * 100.0) as f32,
+        inhabited_land_pct: if land_w > 0.0 { ((inhabited_land_w / land_den) * 100.0) as f32 } else { 0.0 },
+        mean_population_density: if land_w > 0.0 { (pop_dens_sum / land_den) as f32 } else { 0.0 },
+        peak_population_density: peak_pop_dens,
         plate_count: tect.plates.len() as u32,
         territory_count: terr.territories.len() as u32,
         estimated_population: terr.total_population,
@@ -241,6 +362,8 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         erosion: tect.erosion,
         territory_id: terr.territory_id,
         is_border: terr.is_border,
+        population_density: terr.population_density,
+        population_per_km2: terr.population_per_km2,
         cloud_density: clim.cloud_density,
         plates: tect.plates,
         stats,
@@ -336,6 +459,23 @@ pub fn inspect_point(grid: &PlanetGrid, lat: f32, lon: f32) -> PointInspection {
         dir.to_string()
     };
 
+    let pop_dens = grid.population_per_km2[idx];
+    let norm_life = grid.population_density[idx];
+    let life_activity_label = if is_water || pop_dens < 0.01 {
+        "Inabitado"
+    } else if norm_life >= 0.78 {
+        "Polo Urbano"
+    } else if norm_life >= 0.56 {
+        "Alta"
+    } else if norm_life >= 0.34 {
+        "Moderada"
+    } else if pop_dens >= 0.5 {
+        "Esparsa"
+    } else {
+        "Inabitado"
+    }
+    .to_string();
+
     PointInspection {
         lat: lat_c,
         lon: lon_c,
@@ -360,6 +500,8 @@ pub fn inspect_point(grid: &PlanetGrid, lat: f32, lon: f32) -> PointInspection {
         wind_dir_label,
         wind_speed_kmh,
         orographic_effect: grid.orographic_effect[idx],
+        population_density_km2: pop_dens,
+        life_activity_label,
     }
 }
 
@@ -488,6 +630,7 @@ mod tests {
                     tile_width: 256,
                     tile_height: 192,
                     zoom: 3.5,
+                    life_mode: false,
                 },
             );
             assert_eq!(tile.len(), 256 * 192 * 4);
@@ -844,5 +987,164 @@ mod tests {
         let pt = inspect_point(&grid, 15.0, 20.0);
         assert!(pt.wind_speed_kmh.is_finite() && !pt.wind_dir_label.is_empty());
         assert!(pt.orographic_effect.is_finite());
+    }
+
+    #[test]
+    fn rivers_flow_and_seam_continuity() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        assert!(grid.river_flow.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+        let max_river = grid.river_flow.iter().copied().fold(0.0f32, f32::max);
+        assert!(max_river > 0.5, "expected active river flow > 0.5, got {}", max_river);
+
+        let w = grid.width as usize;
+        let h = grid.height as usize;
+        let sat = renderer::render_layer_rgba(&grid, MapLayer::Satellite);
+        let nm = renderer::render_normalmap_rgba(&grid);
+
+        // Compare seam jump (col 0 vs col w-1) against interior column-jump distribution
+        let avg_col_diff = |buf: &[u8], x0: usize, x1: usize| -> f32 {
+            let mut sum = 0.0f32;
+            for y in 0..h {
+                let i0 = (y * w + x0) * 4;
+                let i1 = (y * w + x1) * 4;
+                sum += (buf[i0] as f32 - buf[i1] as f32).abs()
+                    + (buf[i0 + 1] as f32 - buf[i1 + 1] as f32).abs()
+                    + (buf[i0 + 2] as f32 - buf[i1 + 2] as f32).abs();
+            }
+            sum / (h as f32 * 3.0)
+        };
+        let check_seam = |buf: &[u8], name: &str| {
+            let seam = avg_col_diff(buf, 0, w - 1);
+            let mut interior_max = 0.0f32;
+            let mut interior_sum = 0.0f32;
+            for x in 1..w {
+                let d = avg_col_diff(buf, x, x - 1);
+                interior_sum += d;
+                if d > interior_max {
+                    interior_max = d;
+                }
+            }
+            let interior_avg = interior_sum / (w - 1) as f32;
+            assert!(
+                seam <= interior_max * 1.15 + 2.0,
+                "unexpected seam spike in {}: seam={} interior_avg={} interior_max={}",
+                name,
+                seam,
+                interior_avg,
+                interior_max
+            );
+        };
+        check_seam(&sat, "Satellite");
+        check_seam(&nm, "NormalMap");
+    }
+
+    #[test]
+    fn volcanic_magma_localized() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 7331,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Volcanic),
+            ..Default::default()
+        });
+        let total = grid.biome_id.len();
+        let lava_cells = grid.biome_id.iter().filter(|&&b| b == BIOME_LAVA_SEA).count();
+        let basalt_cells = grid
+            .biome_id
+            .iter()
+            .filter(|&&b| b == BIOME_BASALT_PLAIN || b == BIOME_VOLCANIC_ASH)
+            .count();
+        assert!(lava_cells < total / 2, "lava should be localized, got {}/{}", lava_cells, total);
+        assert!(basalt_cells > total / 3, "expected substantial cooled basalt/ash, got {}/{}", basalt_cells, total);
+    }
+
+    #[test]
+    fn hybrid_territories_and_life_frequency() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 98765,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            territory_count: 14,
+            ..Default::default()
+        });
+        assert!(grid.stats.territory_count >= 2);
+        assert!(grid.population_density.len() == 256 * 128);
+        assert!(grid
+            .population_density
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+        assert!(grid.stats.inhabited_land_pct > 0.0);
+        assert!(!grid.stats.cities.is_empty());
+        assert!(grid.stats.cities.iter().all(|c| c.population > 0));
+        for t in &grid.stats.territories {
+            assert!(matches!(t.border_style.as_str(), "Natural" | "Mista" | "Artificial"));
+            assert!(t.density_per_km2.is_finite() && t.density_per_km2 >= 0.0);
+        }
+
+        let lf = renderer::render_life_frequency_rgba(&grid);
+        assert_eq!(lf.len(), 256 * 128 * 4);
+        let tile_lf = renderer::render_region_tile_rgba(
+            &grid,
+            &TileRequest {
+                layer: MapLayer::Territories,
+                lat_min: -30.0,
+                lat_max: 30.0,
+                lon_min: -40.0,
+                lon_max: 40.0,
+                tile_width: 256,
+                tile_height: 128,
+                zoom: 2.5,
+                life_mode: true,
+            },
+        );
+        assert_eq!(tile_lf.len(), 256 * 128 * 4);
+    }
+
+    #[test]
+    fn contextual_stats_fields_finite() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 2026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Earth),
+            ..Default::default()
+        });
+        let s = &grid.stats;
+        for val in [
+            s.mean_land_elevation_m,
+            s.mean_ocean_depth_m,
+            s.lowland_pct,
+            s.highland_pct,
+            s.mountain_pct,
+            s.mean_ir_flux_w_m2,
+            s.max_ir_flux_w_m2,
+            s.thermal_anomaly_pct,
+            s.mean_precipitation_mm_yr,
+            s.max_precipitation_mm_yr,
+            s.mean_land_moisture_pct,
+            s.arid_land_pct,
+            s.humid_land_pct,
+            s.orographic_rain_pct,
+            s.rain_shadow_pct,
+            s.river_coverage_pct,
+            s.mean_wind_speed_kmh,
+            s.convergent_zone_pct,
+            s.divergent_zone_pct,
+            s.active_volcanism_pct,
+            s.inhabited_land_pct,
+            s.mean_population_density,
+            s.peak_population_density,
+        ] {
+            assert!(val.is_finite(), "non-finite stat value found");
+        }
+        assert_eq!(
+            s.continental_plate_count + s.oceanic_plate_count,
+            s.plate_count
+        );
+        let pt = inspect_point(&grid, 0.0, 0.0);
+        assert!(pt.population_density_km2.is_finite() && !pt.life_activity_label.is_empty());
     }
 }

@@ -1,4 +1,4 @@
-import type { MapLayer, PlanetStats } from './types';
+import type { MapLayer, PlanetStats, TerritoryViewMode } from './types';
 
 export interface LegendInfo {
   title: string;
@@ -10,7 +10,11 @@ export interface LegendInfo {
   swatches?: { color: string; label: string }[];
 }
 
-export function getLayerLegend(layer: MapLayer, stats: PlanetStats | null): LegendInfo {
+export function getLayerLegend(
+  layer: MapLayer,
+  stats: PlanetStats | null,
+  territoryViewMode: TerritoryViewMode = 'political',
+): LegendInfo {
   switch (layer) {
     case 'satellite':
       return {
@@ -88,12 +92,32 @@ export function getLayerLegend(layer: MapLayer, stats: PlanetStats | null): Lege
       };
 
     case 'territories':
+      if (territoryViewMode === 'life_frequency') {
+        return {
+          title: 'Frequência da Vida & Cidades',
+          subtitle: 'Densidade populacional (hab/km²) sem luzes noturnas',
+          gradient:
+            'linear-gradient(90deg, #252c34 0%, #2c5e63 15%, #5ea666 38%, #e0be53 62%, #e67835 82%, #dc3258 100%)',
+          minLabel: 'Inabitado',
+          midLabel: 'Moderada',
+          maxLabel: 'Polo Urbano',
+          swatches: [
+            { color: '#fbbf24', label: 'Capital / Metrópole' },
+            { color: '#fb923c', label: 'Cidade Regional' },
+            { color: '#7dd3fc', label: 'Povoado / Posto' },
+          ],
+        };
+      }
       return {
         title: 'Territórios & Regiões',
         subtitle:
           stats && stats.territoryCount > 0
-            ? `${stats.territoryCount} territórios com fronteiras naturais`
+            ? `${stats.territoryCount} territórios (fronteiras naturais e políticas)`
             : 'Sem territórios (ative nas configurações se desejar)',
+        swatches: [
+          { color: '#fbbf24', label: 'Capital' },
+          { color: '#fb923c', label: 'Cidade Regional' },
+        ],
       };
 
     case 'atlas':

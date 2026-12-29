@@ -447,9 +447,9 @@ fn classify_biome(
             }
         }
         PlanetClass::Volcanic => {
-            if elev < 0.0 || volcanism > 0.72 {
+            if (elev < 80.0 && volcanism > 0.64) || volcanism > 0.84 {
                 BIOME_LAVA_SEA
-            } else if volcanism > 0.42 {
+            } else if volcanism > 0.44 || elev < -300.0 {
                 BIOME_VOLCANIC_ASH
             } else {
                 BIOME_BASALT_PLAIN
@@ -826,14 +826,44 @@ fn sample_wind_vectors(
     out
 }
 
-/// Fast steepest-descent flow accumulation for major continental rivers (wraps longitude).
+/// Geodesic multi-flow-direction (MFD) river accumulation with priority-flood
+/// depression filling, gentle plain meandering, and seam-wrapped smoothing.
 fn simulate_rivers(
+    seed: u64,
     width: u32,
     height: u32,
     elevation_m: &[f32],
     moisture: &[f32],
     planet_class: PlanetClass,
 ) -> Vec<f32> {
+    use std::cmp::Ordering;
+    use std::collections::BinaryHeap;
+
+    #[derive(Copy, Clone)]
+    struct FloodNode {
+        elev: f32,
+        idx: usize,
+    }
+    impl PartialEq for FloodNode {
+        fn eq(&self, other: &Self) -> bool {
+            self.elev == other.elev
+        }
+    }
+    impl Eq for FloodNode {}
+    impl PartialOrd for FloodNode {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for FloodNode {
+        fn cmp(&self, other: &Self) -> Ordering {
+            other
+                .elev
+                .partial_cmp(&self.elev)
+                .unwrap_or(Ordering::Equal)
+        }
+    }
+
     let w = width as usize;
     let h = height as usize;
     let total = w * h;
@@ -842,28 +872,103 @@ fn simulate_rivers(
         return flow;
     }
 
-    // Collect land cells and sort highest-to-lowest for single-pass drainage routing
+    // Step A: Simplified priority-flood so rivers drain continuously to coasts/basins
+    let mut filled = vec![f32::INFINITY; total];
+    let mut visited = vec![false; total];
+    let mut heap = BinaryHeap::new();
+    let mut seeded = 0usize;
+
+    for i in 0..total {
+        if elevation_m[i] <= 0.0 {
+            filled[i] = elevation_m[i];
+            visited[i] = true;
+            heap.push(FloodNode {
+                elev: elevation_m[i],
+                idx: i,
+            });
+            seeded += 1;
+        }
+    }
+    // Fallback for completely landlocked worlds
+    if seeded == 0 {
+        let mut min_i = 0usize;
+        let mut min_e = f32::INFINITY;
+        for (i, &e) in elevation_m.iter().enumerate() {
+            if e < min_e {
+                min_e = e;
+                min_i = i;
+            }
+        }
+        filled[min_i] = min_e;
+        visited[min_i] = true;
+        heap.push(FloodNode {
+            elev: min_e,
+            idx: min_i,
+        });
+    }
+
+    while let Some(FloodNode { elev: cur_e, idx }) = heap.pop() {
+        let x = idx % w;
+        let y = idx / w;
+        for dy in -1isize..=1 {
+            let ny = y as isize + dy;
+            if ny < 0 || ny >= h as isize {
+                continue;
+            }
+            for dx in -1isize..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
+                let nidx = (ny as usize) * w + nx;
+                if visited[nidx] {
+                    continue;
+                }
+                visited[nidx] = true;
+                let ne = elevation_m[nidx].max(cur_e + 0.08);
+                filled[nidx] = ne;
+                heap.push(FloodNode { elev: ne, idx: nidx });
+            }
+        }
+    }
+
+    // Step B: Multi-flow-direction (MFD) geodesic routing with organic meandering on flats
     let mut land: Vec<(usize, f32)> = elevation_m
         .iter()
         .enumerate()
-        .filter_map(|(i, &e)| if e > 0.0 { Some((i, e)) } else { None })
+        .filter_map(|(i, &e)| if e > 0.0 { Some((i, filled[i])) } else { None })
         .collect();
-    land.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    land.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
 
-    // Seed initial runoff from local moisture
     for &(idx, _) in &land {
-        flow[idx] = (moisture[idx] - 0.18).max(0.0);
+        flow[idx] = (moisture[idx] - 0.16).max(0.0).powf(1.25);
     }
 
-    for &(idx, elev) in &land {
+    let meander_seed = seed ^ 0x41a3_7721;
+    let mut lon_scales = vec![1.0f32; h];
+    let mut lats = vec![0.0f32; h];
+    for y in 0..h {
+        let lat = 90.0 - ((y as f32 + 0.5) / h as f32) * 180.0;
+        lats[y] = lat;
+        lon_scales[y] = lat.to_radians().cos().abs().max(0.22);
+    }
+
+    for &(idx, elev_f) in &land {
         let f = flow[idx];
-        if f < 0.01 {
+        if f < 0.005 {
             continue;
         }
         let x = idx % w;
         let y = idx / w;
-        let mut best_idx = idx;
-        let mut best_elev = elev;
+        let lon_scale = lon_scales[y];
+
+        let mut cand_idx = [0usize; 8];
+        let mut cand_slope = [0.0f32; 8];
+        let mut cand_dx = [0.0f32; 8];
+        let mut cand_dy = [0.0f32; 8];
+        let mut n_count = 0usize;
+        let mut max_slope = 0.0f32;
+        let mut has_flat = false;
 
         for dy in -1isize..=1 {
             let ny = y as isize + dy;
@@ -876,19 +981,62 @@ fn simulate_rivers(
                 }
                 let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
                 let nidx = (ny as usize) * w + nx;
-                let ne = elevation_m[nidx];
-                if ne < best_elev {
-                    best_elev = ne;
-                    best_idx = nidx;
+                let nf = filled[nidx];
+                if nf < elev_f {
+                    let step_len =
+                        ((dx as f32 * lon_scale).powi(2) + (dy as f32).powi(2)).sqrt().max(0.2);
+                    let slope = (elev_f - nf) / step_len;
+                    cand_idx[n_count] = nidx;
+                    cand_slope[n_count] = slope;
+                    let inv = 1.0 / ((dx * dx + dy * dy) as f32).sqrt();
+                    cand_dx[n_count] = dx as f32 * inv;
+                    cand_dy[n_count] = dy as f32 * inv;
+                    if slope > max_slope {
+                        max_slope = slope;
+                    }
+                    if slope < 35.0 {
+                        has_flat = true;
+                    }
+                    n_count += 1;
                 }
             }
         }
-        if best_idx != idx {
-            flow[best_idx] += f;
+
+        if n_count == 0 || max_slope <= 1e-6 {
+            continue;
+        }
+
+        let (bias_x, bias_y) = if has_flat {
+            let lon = ((x as f32 + 0.5) / w as f32) * 360.0 - 180.0;
+            let p = lat_lon_to_vec3(lats[y], lon);
+            let ang = fbm3(p, meander_seed, 2, 18.0, 2.0, 0.5) * std::f32::consts::PI;
+            (ang.cos(), ang.sin())
+        } else {
+            (0.0, 0.0)
+        };
+
+        let exp = if f > 12.0 { 3.6 } else { 2.2 };
+        let mut weights = [0.0f32; 8];
+        let mut w_sum = 0.0f32;
+        for i in 0..n_count {
+            let meander = if cand_slope[i] < 35.0 {
+                (1.0 + 0.35 * (cand_dx[i] * bias_x + cand_dy[i] * bias_y)).clamp(0.45, 1.55)
+            } else {
+                1.0
+            };
+            let wt = ((cand_slope[i] / max_slope) * meander).max(0.0).powf(exp);
+            weights[i] = wt;
+            w_sum += wt;
+        }
+
+        if w_sum > 1e-6 {
+            for i in 0..n_count {
+                flow[cand_idx[i]] += f * (weights[i] / w_sum);
+            }
         }
     }
 
-    // Normalize flow via log scale for crisp visual rendering
+    // Step C: Log normalization + 1-pass seam-wrapped 3x3 Gaussian softening
     let max_flow = flow
         .iter()
         .enumerate()
@@ -902,6 +1050,37 @@ fn simulate_rivers(
             *v = 0.0;
         } else {
             *v = ((1.0 + *v).ln() / log_max).clamp(0.0, 1.0);
+        }
+    }
+
+    let raw = flow.clone();
+    for y in 0..h {
+        let off = y * w;
+        for x in 0..w {
+            let i = off + x;
+            if elevation_m[i] <= 0.0 {
+                continue;
+            }
+            let mut sum = 0.0f32;
+            let mut wsum = 0.0f32;
+            for (dy, wy) in [(-1isize, 1.0f32), (0, 2.0), (1, 1.0)] {
+                let ny = y as isize + dy;
+                if ny < 0 || ny >= h as isize {
+                    continue;
+                }
+                let row_off = (ny as usize) * w;
+                for (dx, wx) in [(-1isize, 1.0f32), (0, 2.0), (1, 1.0)] {
+                    let nx = (x as isize + dx).rem_euclid(w as isize) as usize;
+                    let ni = row_off + nx;
+                    if elevation_m[ni] > 0.0 {
+                        let k = wx * wy;
+                        sum += raw[ni] * k;
+                        wsum += k;
+                    }
+                }
+            }
+            let blur = if wsum > 0.0 { sum / wsum } else { raw[i] };
+            flow[i] = (raw[i] * 0.62 + blur * 0.52).clamp(0.0, 1.0);
         }
     }
 
@@ -1129,11 +1308,15 @@ pub fn simulate_climate(
                 let anomaly = fbm3(p, temp_noise_seed, 3, 2.8, 2.0, 0.5)
                     * if elev < 0.0 { 5.5 } else { 9.0 };
 
-                // Geothermal heat spikes near active volcanoes / hotspots / lava seas
+                // Geothermal heat spikes near active volcanoes / hotspots / magma basins
                 let geo_heat = match planet_class {
                     PlanetClass::Volcanic => {
-                        let lava_bonus = if elev < 0.0 { 480.0 } else { 0.0 };
-                        volc * 420.0 + lava_bonus
+                        let magma_basin = if elev < 120.0 {
+                            ((volc - 0.52) / 0.48).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        volc * 310.0 + magma_basin * 420.0
                     }
                     PlanetClass::Toxic => volc * 60.0,
                     _ => {
@@ -1203,7 +1386,7 @@ pub fn simulate_climate(
         Vec::new()
     };
 
-    let river_flow = simulate_rivers(width, height, elevation_m, &moisture, planet_class);
+    let river_flow = simulate_rivers(seed, width, height, elevation_m, &moisture, planet_class);
 
     // Biome classification + cloud density
     let bio_rows: Vec<(Vec<u8>, Vec<f32>)> = (0..height)

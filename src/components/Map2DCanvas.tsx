@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { ZoomIn, ZoomOut, RotateCcw, Globe2 } from 'lucide-react';
-import type { MapLayer, PlanetStats, ProjectionType, TerritoryInfo } from '../lib/types';
+import type {
+  MapLayer,
+  PlanetStats,
+  ProjectionType,
+  TerritoryInfo,
+  TerritoryViewMode,
+} from '../lib/types';
 import { forwardProject, inverseProject } from '../lib/projections';
 import { fetchRegionTileRgba } from '../lib/api';
 import { getLayerLegend } from '../lib/legends';
@@ -29,6 +35,7 @@ interface Map2DCanvasProps {
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
+  territoryViewMode: TerritoryViewMode;
   satelliteStyle: SatelliteStyle;
   projection: ProjectionType;
   showClouds: boolean;
@@ -93,23 +100,22 @@ const float MAX_MERC = 2.68190567;
 ${PLANET_SURFACE_GLSL}
 
 // Returns signed distance-like coverage in [0, 1] for crisp anti-aliased map edges
-bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
+// uvCont stays unwrapped horizontally for cyclic projections so dFdx/dFdy never spike at ±180°
+bool inverseMap(vec2 n, int proj, out vec2 uv, out vec2 uvCont, out float edgeAlpha) {
   edgeAlpha = 1.0;
   float pxScale = max(fwidth(n.x), fwidth(n.y));
   if (abs(n.y) > 1.0 + pxScale) return false;
 
   if (proj == 0) {
-    float wx = mod(n.x + 1.0, 2.0);
-    if (wx < 0.0) wx += 2.0;
-    uv = vec2(wx * 0.5, 0.5 - clamp(n.y, -1.0, 1.0) * 0.5);
+    uvCont = vec2((n.x + 1.0) * 0.5, 0.5 - clamp(n.y, -1.0, 1.0) * 0.5);
+    uv = vec2(fract(uvCont.x), uvCont.y);
     edgeAlpha = 1.0 - smoothstep(1.0 - pxScale, 1.0 + pxScale, abs(n.y));
     return edgeAlpha > 0.005;
   } else if (proj == 3) {
     float y = clamp(n.y, -1.0, 1.0) * MAX_MERC;
     float phi = 2.0 * atan(exp(y)) - PI * 0.5;
-    float wx = mod(n.x + 1.0, 2.0);
-    if (wx < 0.0) wx += 2.0;
-    uv = vec2(wx * 0.5, 0.5 - phi / PI);
+    uvCont = vec2((n.x + 1.0) * 0.5, 0.5 - phi / PI);
+    uv = vec2(fract(uvCont.x), uvCont.y);
     edgeAlpha = 1.0 - smoothstep(1.0 - pxScale, 1.0 + pxScale, abs(n.y));
     return edgeAlpha > 0.005;
   } else if (proj == 2) {
@@ -125,6 +131,7 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
     float phi = asin(sinPhi);
     float lonNorm = clamp(n.x / cosT, -1.0, 1.0);
     uv = vec2(lonNorm * 0.5 + 0.5, 0.5 - phi / PI);
+    uvCont = uv;
     return true;
   } else if (proj == 4) {
     // Natural Earth (Planisfério) polynomial inverse
@@ -147,6 +154,7 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
     if (edgeAlpha <= 0.005) return false;
     float lonNorm = clamp(n.x / xMax, -1.0, 1.0);
     uv = vec2(lonNorm * 0.5 + 0.5, 0.5 - phi / PI);
+    uvCont = uv;
     return true;
   } else {
     // Robinson with smooth boundary anti-aliasing
@@ -169,15 +177,16 @@ bool inverseMap(vec2 n, int proj, out vec2 uv, out float edgeAlpha) {
     float lonNorm = clamp(n.x / xScale, -1.0, 1.0);
     float latNorm = sign(n.y) * u;
     uv = vec2(lonNorm * 0.5 + 0.5, 0.5 - latNorm * 0.5);
+    uvCont = uv;
     return true;
   }
 }
 
-vec4 sampleWithLodTile(vec2 uv) {
-  vec4 baseCol = texture(u_map, uv);
+vec4 sampleWithLodTile(vec2 uv, vec2 uvCont) {
+  vec4 baseCol = texture(u_map, uvCont);
   if (u_hasTile < 0.5) return baseCol;
 
-  float lon = uv.x * 360.0 - 180.0;
+  float lon = fract(uv.x) * 360.0 - 180.0;
   float lat = 90.0 - uv.y * 180.0;
   float lonMin = u_tileBounds.x;
   float latMin = u_tileBounds.y;
@@ -220,22 +229,24 @@ void main() {
   );
 
   vec3 bg = vec3(0.058, 0.070, 0.082); // #0f1215 neutral graphite backdrop
-  vec2 uv;
+  vec2 uv = vec2(0.5);
+  vec2 uvCont = vec2(0.5);
   float edgeAlpha;
-  if (!inverseMap(n, u_proj, uv, edgeAlpha)) {
+  bool inside = inverseMap(n, u_proj, uv, uvCont, edgeAlpha);
+  uv.y = clamp(uv.y, 0.0005, 0.9995);
+  uvCont.y = uv.y;
+  vec3 spherePos = uvToSpherePos(uvCont);
+  vec3 dPdx = dFdx(spherePos);
+  vec3 dPdy = dFdy(spherePos);
+  if (!inside) {
     outColor = vec4(bg, 1.0);
     return;
   }
 
-  uv.y = clamp(uv.y, 0.0005, 0.9995);
-  vec2 matUv = uv * vec2(18.0, 9.0);
-  vec2 matDdx = dFdx(matUv);
-  vec2 matDdy = dFdy(matUv);
-
   vec4 mapCol;
   if (u_useRealSatellite > 0.5) {
-    vec4 physA = texture(u_physA, uv);
-    vec4 physB = texture(u_physB, uv);
+    vec4 physA = texture(u_physA, uvCont);
+    vec4 physB = texture(u_physB, uvCont);
     float hexWeight = smoothstep(u_hexStart, u_hexEnd, u_zoom);
     SurfaceEval se = evaluatePlanetSurface(
       u_planetClass,
@@ -243,13 +254,13 @@ void main() {
       physB,
       u_geoAlbedo,
       u_geoPbr,
-      matUv,
-      matDdx,
-      matDdy,
+      spherePos,
+      dPdx,
+      dPdy,
       hexWeight
     );
 
-    vec3 macroN = texture(u_normalMap, uv).rgb * 2.0 - 1.0;
+    vec3 macroN = texture(u_normalMap, uvCont).rgb * 2.0 - 1.0;
     float microStr = mix(0.32, 0.55, clamp((u_zoom - 1.0) * 0.3, 0.0, 1.0));
     vec3 n = normalize(vec3(
       macroN.x * 1.15 + se.microNxy.x * microStr,
@@ -281,15 +292,15 @@ void main() {
     vec3 finalRgb = applyOrbitalPost(lit, se.emissive, u_atmosColor, u_atmosDensity, viewHaze, u_postProcess);
     mapCol = vec4(finalRgb, 1.0);
   } else {
-    mapCol = sampleWithLodTile(uv);
+    mapCol = sampleWithLodTile(uv, uvCont);
 
     // Dual-scale tileable procedural terrain detail splatting (masked off open oceans)
     if (u_detailStrength > 0.01) {
-      float rough = texture(u_specular, uv).r; // high (~0.91) on land/ice, low (~0.21) on open water
+      float rough = texture(u_specular, uvCont).r; // high (~0.91) on land/ice, low (~0.21) on open water
       float landMask = smoothstep(0.35, 0.72, rough);
       if (landMask > 0.01) {
-        vec4 dMacro = texture(u_detail, uv * vec2(26.0, 13.0));
-        vec4 dMicro = texture(u_detail, uv * vec2(92.0, 46.0));
+        vec4 dMacro = texture(u_detail, uvCont * vec2(26.0, 13.0));
+        vec4 dMicro = texture(u_detail, uvCont * vec2(92.0, 46.0));
         float zoomMix = clamp((u_zoom - 1.0) * 0.25, 0.0, 1.0);
 
         float grain = mix(dMacro.g - 0.5, (dMacro.g * 0.45 + dMicro.g * 0.55) - 0.5, zoomMix);
@@ -305,7 +316,7 @@ void main() {
   }
 
   if (u_showClouds > 0.5) {
-    vec4 cloud = texture(u_clouds, uv);
+    vec4 cloud = texture(u_clouds, uvCont);
     mapCol.rgb = mix(mapCol.rgb, cloud.rgb, cloud.a * 0.85);
   }
 
@@ -351,6 +362,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   texWidth,
   texHeight,
   layer,
+  territoryViewMode,
   satelliteStyle,
   projection,
   showClouds,
@@ -711,13 +723,24 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
           (p) => box.x < p.x + p.w && box.x + box.w > p.x && box.y < p.y + p.h && box.y + box.h > p.y,
         );
 
-        ctx.fillStyle = '#e6ebf1';
-        ctx.strokeStyle = 'rgba(15, 18, 21, 0.9)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, 2.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        if (layer === 'territories') {
+          ctx.fillStyle = '#fbbf24';
+          ctx.strokeStyle =
+            territoryViewMode === 'life_frequency' ? '#dc3258' : 'rgba(15, 18, 21, 0.92)';
+          ctx.lineWidth = territoryViewMode === 'life_frequency' ? 1.8 : 2;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, territoryViewMode === 'life_frequency' ? 4.0 : 3.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = '#e6ebf1';
+          ctx.strokeStyle = 'rgba(15, 18, 21, 0.9)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
 
         if (!overlaps || layer === 'territories' || v.zoom >= 2.2) {
           placed.push(box);
@@ -733,9 +756,17 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
         for (const ox of wrapOffsets) drawTerritory(t, ox);
       }
 
-      // Secondary cities appear when zoomed in
-      if (v.zoom >= 2.0 && stats.cities && stats.cities.length > 0) {
-        const maxTier = v.zoom >= 3.8 ? 3 : 2;
+      // Secondary cities appear with color-coded tiers
+      const showCitiesNow =
+        (layer === 'territories' && territoryViewMode === 'life_frequency' && v.zoom >= 1.0) ||
+        (layer === 'territories' && v.zoom >= 1.8) ||
+        v.zoom >= 2.0;
+      if (showCitiesNow && stats.cities && stats.cities.length > 0) {
+        const maxTier =
+          (layer === 'territories' && territoryViewMode === 'life_frequency' && v.zoom >= 2.0) ||
+          v.zoom >= 2.6
+            ? 3
+            : 2;
         for (const c of stats.cities) {
           if (c.tier === 1 || c.tier > maxTier) continue;
           const n = forwardProject(c.lat, c.lon, projection);
@@ -743,25 +774,38 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
           for (const ox of wrapOffsets) {
             const s = normToScreen(n.nx + ox, n.ny, cssW, cssH, v);
             if (s.x < 10 || s.x > cssW - 10 || s.y < 10 || s.y > cssH - 10) continue;
-            const fs = c.tier === 2 ? 10 : 9;
-            ctx.font = `500 ${fs}px system-ui, -apple-system, sans-serif`;
-            const tw = ctx.measureText(c.name).width;
-            const box = { x: s.x - tw / 2 - 2, y: s.y - fs - 5, w: tw + 4, h: fs + 4 };
-            const overlaps = placed.some(
-              (p) =>
-                box.x < p.x + p.w && box.x + box.w > p.x && box.y < p.y + p.h && box.y + box.h > p.y,
-            );
-            if (overlaps) continue;
-            placed.push(box);
 
-            const sq = c.tier === 2 ? 3.5 : 2.5;
-            ctx.fillStyle = '#cbd5e1';
-            ctx.fillRect(s.x - sq / 2, s.y - sq / 2, sq, sq);
-            ctx.lineWidth = 2.5;
-            ctx.strokeStyle = 'rgba(15, 18, 21, 0.85)';
-            ctx.strokeText(c.name, s.x, s.y - 7);
-            ctx.fillStyle = '#cbd5e1';
-            ctx.fillText(c.name, s.x, s.y - 7);
+            if (layer === 'territories') {
+              ctx.fillStyle = c.tier === 2 ? '#fb923c' : '#7dd3fc';
+              ctx.strokeStyle = 'rgba(15, 18, 21, 0.9)';
+              ctx.lineWidth = 1.4;
+              ctx.beginPath();
+              ctx.arc(s.x, s.y, c.tier === 2 ? 2.9 : 2.1, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            } else {
+              const sq = c.tier === 2 ? 3.5 : 2.5;
+              ctx.fillStyle = '#cbd5e1';
+              ctx.fillRect(s.x - sq / 2, s.y - sq / 2, sq, sq);
+            }
+
+            if (v.zoom >= 1.8 || (layer === 'territories' && territoryViewMode === 'life_frequency' && v.zoom >= 1.4 && c.tier === 2)) {
+              const fs = c.tier === 2 ? 10 : 9;
+              ctx.font = `500 ${fs}px system-ui, -apple-system, sans-serif`;
+              const tw = ctx.measureText(c.name).width;
+              const box = { x: s.x - tw / 2 - 2, y: s.y - fs - 5, w: tw + 4, h: fs + 4 };
+              const overlaps = placed.some(
+                (p) =>
+                  box.x < p.x + p.w && box.x + box.w > p.x && box.y < p.y + p.h && box.y + box.h > p.y,
+              );
+              if (overlaps) continue;
+              placed.push(box);
+              ctx.lineWidth = 2.5;
+              ctx.strokeStyle = 'rgba(15, 18, 21, 0.85)';
+              ctx.strokeText(c.name, s.x, s.y - 7);
+              ctx.fillStyle = layer === 'territories' ? '#e6ebf1' : '#cbd5e1';
+              ctx.fillText(c.name, s.x, s.y - 7);
+            }
           }
         }
       }
@@ -873,6 +917,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     if (pinnedCoord) drawMarker(pinnedCoord, true);
   }, [
     layer,
+    territoryViewMode,
     projection,
     showClouds,
     showGrid,
@@ -1250,6 +1295,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
           tileWidth,
           tileHeight,
           zoom: viewRef.current.zoom,
+          lifeMode: layer === 'territories' && territoryViewMode === 'life_frequency',
         });
         if (reqId !== tileStateRef.current.reqId || !glStateRef.current) return;
 
@@ -1281,6 +1327,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
   }, [
     view,
     layer,
+    territoryViewMode,
     projection,
     stats,
     layerRgba,
@@ -1406,7 +1453,7 @@ export const Map2DCanvas: React.FC<Map2DCanvasProps> = ({
     setView({ cx: nextCx, cy: nextCy, zoom: nextZoom });
   };
 
-  const legend = getLayerLegend(layer, stats);
+  const legend = getLayerLegend(layer, stats, territoryViewMode);
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#0f1215]">

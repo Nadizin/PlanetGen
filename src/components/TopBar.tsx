@@ -21,6 +21,7 @@ import {
   type MapLayer,
   type PlanetStats,
   type ProjectionType,
+  type TerritoryViewMode,
   type ViewMode,
 } from '../lib/types';
 import type { SatelliteStyle } from '../lib/preferences';
@@ -31,6 +32,7 @@ interface TopBarProps {
   viewMode: ViewMode;
   projection: ProjectionType;
   layer: MapLayer;
+  territoryViewMode: TerritoryViewMode;
   satelliteStyle: SatelliteStyle;
   showClouds: boolean;
   showGrid: boolean;
@@ -42,6 +44,7 @@ interface TopBarProps {
   onChangeViewMode: (m: ViewMode) => void;
   onChangeProjection: (p: ProjectionType) => void;
   onChangeLayer: (l: MapLayer) => void;
+  onChangeTerritoryViewMode: (m: TerritoryViewMode) => void;
   onChangeSatelliteStyle: (s: SatelliteStyle) => void;
   onToggleClouds: () => void;
   onToggleGrid: () => void;
@@ -60,6 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   viewMode,
   projection,
   layer,
+  territoryViewMode,
   satelliteStyle,
   showClouds,
   showGrid,
@@ -71,6 +75,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeViewMode,
   onChangeProjection,
   onChangeLayer,
+  onChangeTerritoryViewMode,
   onChangeSatelliteStyle,
   onToggleClouds,
   onToggleGrid,
@@ -267,19 +272,35 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
 
-          {viewMode === '2d' && layer === 'water' && (
-            <button
-              onClick={onToggleWind}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-sm text-xs border transition-colors ${
-                showWind
-                  ? 'bg-[#1c2128] border-[#4f8cc9]/60 text-[#e6ebf1]'
-                  : 'border-transparent text-[#6c7785] hover:text-[#95a0ae]'
-              }`}
-              title="Mostrar ou ocultar setas de direção do vento e chuva"
+          {layer === 'territories' && (
+            <div
+              className="flex items-center bg-[#0f1215] border border-[#2a313b] rounded-sm p-0.5"
+              role="group"
+              aria-label="Modo da camada Territórios"
             >
-              <Wind className="w-3.5 h-3.5" />
-              Ventos
-            </button>
+              <button
+                onClick={() => onChangeTerritoryViewMode('political')}
+                className={`px-1.5 py-0.5 rounded-[2px] text-[11px] font-medium transition-colors ${
+                  territoryViewMode === 'political'
+                    ? 'bg-[#1c2128] text-[#e6ebf1] border border-[#4f8cc9]/60'
+                    : 'text-[#6c7785] hover:text-[#95a0ae] border border-transparent'
+                }`}
+                title="Mapa político com fronteiras naturais e artificiais"
+              >
+                Político
+              </button>
+              <button
+                onClick={() => onChangeTerritoryViewMode('life_frequency')}
+                className={`px-1.5 py-0.5 rounded-[2px] text-[11px] font-medium transition-colors ${
+                  territoryViewMode === 'life_frequency'
+                    ? 'bg-[#1c2128] text-[#e6ebf1] border border-[#4f8cc9]/60'
+                    : 'text-[#6c7785] hover:text-[#95a0ae] border border-transparent'
+                }`}
+                title="Mapa de frequência da vida e densidade populacional"
+              >
+                Vida
+              </button>
+            </div>
           )}
 
           {viewMode === '2d' && (
