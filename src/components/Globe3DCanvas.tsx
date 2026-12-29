@@ -20,6 +20,7 @@ interface Globe3DCanvasProps {
   cloudsRgba: Uint8Array | null;
   physARgba: Uint8Array | null;
   physBRgba: Uint8Array | null;
+  cityLightsRgba: Uint8Array | null;
   texWidth: number;
   texHeight: number;
   layer: MapLayer;
@@ -64,11 +65,13 @@ uniform sampler2D uBaseLayer;
 uniform sampler2D uPhysA;
 uniform sampler2D uPhysB;
 uniform sampler2D uNormalMap;
+uniform sampler2D uCityLights;
 uniform sampler2DArray uGeoAlbedo;
 uniform sampler2DArray uGeoPbr;
 
 uniform float uUseRealSatellite;
 uniform float uAnalytical;
+uniform float uShowCityLights;
 uniform int uPlanetClass;
 uniform vec3 uAtmosColor;
 uniform float uAtmosDensity;
@@ -112,6 +115,10 @@ void main() {
   vec3 pObj = normalize(vObjPos);
   vec3 dPdx = dFdx(pObj);
   vec3 dPdy = dFdy(pObj);
+  float nightMask = smoothstep(0.08, -0.22, dot(Ngeom, L));
+  vec3 cityLight = (uDayNight > 0.5 && uShowCityLights > 0.5)
+    ? sampleEquirectSeamFree(uCityLights, vUv).rgb * nightMask * 1.45
+    : vec3(0.0);
 
   if (uUseRealSatellite > 0.5) {
     float hexWeight = smoothstep(uHexStartDist, uHexEndDist, uCamDist);
@@ -165,7 +172,7 @@ void main() {
     }
 
     float rimHaze = pow(1.0 - ndotv, 2.6) * 0.65 + 0.08;
-    vec3 finalRgb = applyOrbitalPost(lit, se.emissive, uAtmosColor, uAtmosDensity, rimHaze, uPostProcess);
+    vec3 finalRgb = applyOrbitalPost(lit, se.emissive + cityLight, uAtmosColor, uAtmosDensity, rimHaze, uPostProcess);
     fragColor = vec4(finalRgb, 1.0);
     return;
   }
@@ -182,7 +189,7 @@ void main() {
     float ndl = max(dot(pertN, L), 0.0);
     float fill = max(dot(pertN, Lfill), 0.0);
     float gain = uDayNight > 0.5 ? (0.18 + ndl * 1.12) : (0.72 + ndl * 0.38 + fill * 0.24);
-    fragColor = vec4(clamp(baseCol * gain, 0.0, 1.0), 1.0);
+    fragColor = vec4(clamp(baseCol * gain + cityLight, 0.0, 1.0), 1.0);
   }
 }
 `;
@@ -291,6 +298,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
   cloudsRgba,
   physARgba,
   physBRgba,
+  cityLightsRgba,
   texWidth,
   texHeight,
   layer,
@@ -308,6 +316,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
   const mountRef = useRef<HTMLDivElement>(null);
   const [autoRotate, setAutoRotate] = useState(true);
   const [dayNight, setDayNight] = useState(false);
+  const [showCityLights, setShowCityLights] = useState(true);
   const [sunAngle, setSunAngle] = useState(42);
   const [sunTilt, setSunTilt] = useState(18);
   const [reliefScale, setReliefScale] = useState(0.008);
@@ -341,6 +350,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     normalTex: THREE.DataTexture | null;
     physATex: THREE.DataTexture | null;
     physBTex: THREE.DataTexture | null;
+    cityLightsTex: THREE.DataTexture | null;
     targetCamPos: THREE.Vector3 | null;
   } | null>(null);
 
@@ -418,6 +428,8 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     scene.add(planetGroup);
 
     const placeholder = makePlaceholderTex();
+    const blackPlaceholder = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    blackPlaceholder.needsUpdate = true;
     const emptyArr = new THREE.DataArrayTexture(new Uint8Array(4), 1, 1, 1);
     emptyArr.needsUpdate = true;
 
@@ -433,10 +445,12 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
         uPhysA: { value: placeholder },
         uPhysB: { value: placeholder },
         uNormalMap: { value: placeholder },
+        uCityLights: { value: blackPlaceholder },
         uGeoAlbedo: { value: emptyArr },
         uGeoPbr: { value: emptyArr },
         uUseRealSatellite: { value: 0.0 },
         uAnalytical: { value: 0.0 },
+        uShowCityLights: { value: 0.0 },
         uPlanetClass: { value: 1 },
         uAtmosColor: { value: new THREE.Vector3(0.43, 0.66, 0.9) },
         uAtmosDensity: { value: 0.6 },
@@ -526,6 +540,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       normalTex: null,
       physATex: null,
       physBTex: null,
+      cityLightsTex: null,
       targetCamPos: null,
     };
 
@@ -637,6 +652,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       planetGeo.dispose();
       planetMat.dispose();
       placeholder.dispose();
+      blackPlaceholder.dispose();
       emptyArr.dispose();
       sceneRef.current?.geoAlbedoTex?.dispose();
       sceneRef.current?.geoPbrTex?.dispose();
@@ -645,6 +661,7 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
       sceneRef.current?.normalTex?.dispose();
       sceneRef.current?.physATex?.dispose();
       sceneRef.current?.physBTex?.dispose();
+      sceneRef.current?.cityLightsTex?.dispose();
       cloudsGeo.dispose();
       cloudsMat.map?.dispose();
       cloudsMat.dispose();
@@ -712,6 +729,16 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
 
   useEffect(() => {
     const s = sceneRef.current;
+    if (!s || !cityLightsRgba || texWidth <= 0 || texHeight <= 0) return;
+    s.cityLightsTex?.dispose();
+    const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
+    const tex = makeDataTexture(cityLightsRgba, texWidth, texHeight, aniso, false);
+    s.cityLightsTex = tex;
+    s.planetMat.uniforms.uCityLights.value = tex;
+  }, [cityLightsRgba, texWidth, texHeight, textureQuality]);
+
+  useEffect(() => {
+    const s = sceneRef.current;
     if (!s || !cloudsRgba || texWidth <= 0 || texHeight <= 0) return;
     s.cloudsMat.map?.dispose();
     const aniso = textureQuality === 'high' ? s.maxAniso : Math.min(4, s.maxAniso);
@@ -733,6 +760,8 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
 
     s.planetMat.uniforms.uUseRealSatellite.value = useReal ? 1.0 : 0.0;
     s.planetMat.uniforms.uAnalytical.value = analytical ? 1.0 : 0.0;
+    s.planetMat.uniforms.uShowCityLights.value =
+      dayNight && showCityLights && layer === 'satellite' ? 1.0 : 0.0;
     s.planetMat.uniforms.uPlanetClass.value = planetClassToInt(stats?.planetClass);
     s.planetMat.uniforms.uAtmosColor.value.set(atmos.color[0], atmos.color[1], atmos.color[2]);
     s.planetMat.uniforms.uAtmosDensity.value = atmos.density;
@@ -782,6 +811,8 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
     textureQuality,
     satelliteStyle,
     orbitalPostProcess,
+    dayNight,
+    showCityLights,
   ]);
 
   useEffect(() => {
@@ -909,6 +940,15 @@ export const Globe3DCanvas: React.FC<Globe3DCanvasProps> = ({
 
         {dayNight && (
           <>
+            <label className="flex items-center gap-2 text-[11px] text-[#e6ebf1] cursor-pointer pt-0.5 select-none">
+              <input
+                type="checkbox"
+                checked={showCityLights}
+                onChange={(e) => setShowCityLights(e.target.checked)}
+              />
+              <span>Luzes de cidade</span>
+            </label>
+
             <label className="block">
               <div className="flex justify-between text-[10px] text-[#95a0ae] mb-1">
                 <span>Ângulo Solar</span>

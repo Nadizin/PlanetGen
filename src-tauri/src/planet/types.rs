@@ -457,6 +457,16 @@ pub struct PointInspection {
     pub life_activity_label: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RiverSegment {
+    pub u0: f32,
+    pub v0: f32,
+    pub u1: f32,
+    pub v1: f32,
+    pub half_width_u: f32,
+    pub intensity: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlanetGrid {
     pub width: u32,
@@ -475,6 +485,7 @@ pub struct PlanetGrid {
     pub tectonic_stress: Vec<f32>,
     pub volcanism: Vec<f32>,
     pub river_flow: Vec<f32>,
+    pub river_segments: Vec<RiverSegment>,
     pub erosion: Vec<f32>,
     pub territory_id: Vec<u16>,
     pub is_border: Vec<bool>,

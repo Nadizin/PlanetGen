@@ -151,6 +151,7 @@ fn get_aux_texture_rgba(state: State<'_, AppState>, kind: String) -> Result<Resp
         "phys_a" => renderer::render_phys_a_rgba(grid),
         "phys_b" => renderer::render_phys_b_rgba(grid),
         "life_frequency" => renderer::render_life_frequency_rgba(grid),
+        "city_lights" => renderer::render_city_lights_rgba(grid),
         _ => return Err(format!("Textura auxiliar desconhecida: {kind}")),
     };
     Ok(Response::new(bytes))

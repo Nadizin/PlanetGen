@@ -55,6 +55,7 @@ export function App() {
     physA: Uint8Array | null;
     physB: Uint8Array | null;
     lifeFrequency: Uint8Array | null;
+    cityLights: Uint8Array | null;
   }>({
     heightmap: null,
     normalmap: null,
@@ -63,6 +64,7 @@ export function App() {
     physA: null,
     physB: null,
     lifeFrequency: null,
+    cityLights: null,
   });
 
   const layerCacheRef = useRef<Partial<Record<MapLayer, Uint8Array>>>({});
@@ -126,7 +128,7 @@ export function App() {
         setPinnedCoord(null);
         setInspection(null);
 
-        const [layerBytes, hm, nm, cl, sp, pa, pb, lf, hist] = await Promise.all([
+        const [layerBytes, hm, nm, cl, sp, pa, pb, lf, clt, hist] = await Promise.all([
           fetchLayerRgba(layer),
           fetchAuxTextureRgba('heightmap'),
           fetchAuxTextureRgba('normalmap'),
@@ -135,6 +137,7 @@ export function App() {
           fetchAuxTextureRgba('phys_a'),
           fetchAuxTextureRgba('phys_b'),
           fetchAuxTextureRgba('life_frequency'),
+          fetchAuxTextureRgba('city_lights'),
           getHistory(),
         ]);
 
@@ -149,6 +152,7 @@ export function App() {
           physA: pa,
           physB: pb,
           lifeFrequency: lf,
+          cityLights: clt,
         });
         setHistory(hist);
       } catch (err) {
@@ -441,6 +445,7 @@ export function App() {
               cloudsRgba={auxTextures.clouds}
               physARgba={auxTextures.physA}
               physBRgba={auxTextures.physB}
+              cityLightsRgba={auxTextures.cityLights}
               texWidth={texSize.width}
               texHeight={texSize.height}
               layer={layer}

@@ -1,7 +1,7 @@
 {
   "name": "planetgen",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "description": "Gerador e simulador procedural de planetas em 2D e 3D com Rust, Tauri e WebGL2",
   "license": "MIT",

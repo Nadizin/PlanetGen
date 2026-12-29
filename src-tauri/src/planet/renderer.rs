@@ -648,6 +648,165 @@ fn shade_ir_color(
     col
 }
 
+/// Shared Water & Hydrology color calculation used identically by global and zoomed tiles
+/// so ice/snow never shifts or disappears when zooming in.
+#[allow(clippy::too_many_arguments)]
+fn water_layer_rgb(
+    elev: f32,
+    temp: f32,
+    moist: f32,
+    cont: f32,
+    near_land: f32,
+    slope: f32,
+    river: f32,
+    shade: f32,
+    has_water: bool,
+) -> [u8; 3] {
+    if elev < 0.0 && has_water {
+        let t = ((elev + 6200.0) / 6200.0).clamp(0.0, 1.0);
+        const WATER_DEPTH: &[(f32, [u8; 3])] = &[
+            (0.00, [8, 22, 48]),
+            (0.45, [18, 64, 118]),
+            (0.82, [38, 122, 168]),
+            (1.00, [94, 186, 206]),
+        ];
+        let mut col = sample_gradient(WATER_DEPTH, t);
+        let si = super::climate::sea_ice_factor(temp, cont, near_land, 0.0);
+        if si > 0.01 {
+            col = lerp_rgb(col, [206, 224, 238], si * 0.88);
+        }
+        col
+    } else {
+        const MOIST_RAMP: &[(f32, [u8; 3])] = &[
+            (0.00, [156, 104, 62]),
+            (0.26, [194, 166, 106]),
+            (0.50, [98, 158, 118]),
+            (0.74, [36, 126, 174]),
+            (1.00, [22, 68, 152]),
+        ];
+        let mut col = sample_gradient(MOIST_RAMP, moist);
+        let s = 0.85 + 0.16 * shade;
+        col = [
+            (col[0] as f32 * s).clamp(0.0, 255.0) as u8,
+            (col[1] as f32 * s).clamp(0.0, 255.0) as u8,
+            (col[2] as f32 * s).clamp(0.0, 255.0) as u8,
+        ];
+        if river > 0.36 && has_water {
+            let bank_t = smoothstep(0.36, 0.60, river);
+            col = lerp_rgb(col, [42, 112, 154], bank_t * 0.35);
+            if river > 0.46 {
+                let rt = smoothstep(0.46, 0.84, river);
+                col = lerp_rgb(col, [118, 206, 238], rt * 0.92);
+            }
+        }
+        // Continuous snow/ice mask matching render_phys_b_rgba across all zoom levels
+        let snow_t = smoothstep(-2.5, -10.5, temp)
+            .max(smoothstep(3350.0, 4650.0, elev - slope * 520.0));
+        if snow_t > 0.01 {
+            col = lerp_rgb(col, [218, 230, 240], snow_t * 0.94);
+        }
+        col
+    }
+}
+
+/// High-resolution vector SDF river rasterizer for zoomed regional tiles (handles ±180° wrap).
+fn rasterize_river_tile(grid: &PlanetGrid, req: &TileRequest, tw: usize, th: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; tw * th];
+    if grid.river_segments.is_empty() {
+        return out;
+    }
+    let lon_span = (req.lon_max - req.lon_min).max(0.5);
+    let lat_span = (req.lat_max - req.lat_min).max(0.5);
+    let u_min = (req.lon_min + 180.0) / 360.0;
+    let u_span = lon_span / 360.0;
+    let v_min = (90.0 - req.lat_max) / 180.0;
+    let v_span = lat_span / 180.0;
+    let twf = tw as f32;
+    let thf = th as f32;
+    let gw = grid.width as f32;
+    let zoom = req.zoom.clamp(1.0, 20.0);
+
+    // Gentle screen-space width scaling so rivers remain crisp and never bloated at high zoom
+    let tile_px_per_grid_px = (twf / u_span) / gw;
+    let width_scale = (tile_px_per_grid_px / (1.0 + (zoom - 1.0) * 0.28).sqrt()).max(0.85);
+    let pad_u = (0.008 / zoom.sqrt()).max(0.002);
+    let pad_v = pad_u * 2.0;
+
+    for seg in &grid.river_segments {
+        let sv_min = seg.v0.min(seg.v1);
+        let sv_max = seg.v0.max(seg.v1);
+        if sv_max < v_min - pad_v || sv_min > v_min + v_span + pad_v {
+            continue;
+        }
+        let half_w = (seg.half_width_u * gw * width_scale).clamp(0.45, 4.5);
+        let outer_w = half_w + 0.95;
+        let inner_w = (half_w - 0.30).max(0.0);
+        let rip_outer = half_w + 2.0;
+        let rip_inner = half_w + 0.55;
+
+        let mid_v = ((seg.v0 + seg.v1) * 0.5).clamp(0.0, 1.0);
+        let lon_scale = (90.0 - mid_v * 180.0).to_radians().cos().abs().max(0.22);
+
+        for shift in [-1.0f32, 0.0, 1.0] {
+            let su0 = seg.u0 + shift;
+            let su1 = seg.u1 + shift;
+            let su_min = su0.min(su1);
+            let su_max = su0.max(su1);
+            if su_max < u_min - pad_u || su_min > u_min + u_span + pad_u {
+                continue;
+            }
+            let x0 = ((su0 - u_min) / u_span) * twf;
+            let x1 = ((su1 - u_min) / u_span) * twf;
+            let y0 = ((seg.v0 - v_min) / v_span) * thf;
+            let y1 = ((seg.v1 - v_min) / v_span) * thf;
+
+            let aspect = (u_span / twf) / (v_span / thf).max(1e-6);
+            let sx = (x1 - x0) * aspect * lon_scale;
+            let sy = y1 - y0;
+            let seg_len2 = sx * sx + sy * sy;
+
+            let pad_x = rip_outer / (aspect * lon_scale).max(0.2);
+            let xi_min = (x0.min(x1) - pad_x).floor().max(0.0) as usize;
+            let xi_max = (x0.max(x1) + pad_x).ceil().min(twf - 1.0) as usize;
+            let yi_min = (y0.min(y1) - rip_outer).floor().max(0.0) as usize;
+            let yi_max = (y0.max(y1) + rip_outer).ceil().min(thf - 1.0) as usize;
+
+            for yi in yi_min..=yi_max {
+                let py = yi as f32 + 0.5;
+                let row_off = yi * tw;
+                for xi in xi_min..=xi_max {
+                    let px = xi as f32 + 0.5;
+                    let rx = (px - x0) * aspect * lon_scale;
+                    let ry = py - y0;
+                    let t = if seg_len2 > 1e-6 {
+                        ((rx * sx + ry * sy) / seg_len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = rx - sx * t;
+                    let dy = ry - sy * t;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist > rip_outer {
+                        continue;
+                    }
+                    let water = if dist <= outer_w {
+                        let cov = smoothstep(outer_w, inner_w, dist);
+                        0.46 + cov * 0.54 * seg.intensity
+                    } else {
+                        0.0
+                    };
+                    let rip = smoothstep(rip_outer, rip_inner, dist) * 0.42;
+                    let val = water.max(rip);
+                    if val > out[row_off + xi] {
+                        out[row_off + xi] = val;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
     let w = grid.width as usize;
     let h = grid.height as usize;
@@ -761,42 +920,7 @@ pub fn render_layer_rgba(grid: &PlanetGrid, layer: MapLayer) -> Vec<u8> {
                     }
 
                     MapLayer::Water => {
-                        if elev < 0.0 && has_water {
-                            let t = ((elev + 6200.0) / 6200.0).clamp(0.0, 1.0);
-                            const WATER_DEPTH: &[(f32, [u8; 3])] = &[
-                                (0.00, [8, 22, 48]),
-                                (0.45, [18, 64, 118]),
-                                (0.82, [38, 122, 168]),
-                                (1.00, [94, 186, 206]),
-                            ];
-                            sample_gradient(WATER_DEPTH, t)
-                        } else if bio == BIOME_POLAR_ICE || bio == BIOME_SNOW_PEAKS {
-                            [218, 230, 240]
-                        } else {
-                            const MOIST_RAMP: &[(f32, [u8; 3])] = &[
-                                (0.00, [156, 104, 62]),
-                                (0.26, [194, 166, 106]),
-                                (0.50, [98, 158, 118]),
-                                (0.74, [36, 126, 174]),
-                                (1.00, [22, 68, 152]),
-                            ];
-                            let mut col = sample_gradient(MOIST_RAMP, moist);
-                            let s = 0.85 + 0.16 * shade;
-                            col = [
-                                (col[0] as f32 * s).clamp(0.0, 255.0) as u8,
-                                (col[1] as f32 * s).clamp(0.0, 255.0) as u8,
-                                (col[2] as f32 * s).clamp(0.0, 255.0) as u8,
-                            ];
-                            if river > 0.36 && has_water {
-                                let bank_t = smoothstep(0.36, 0.60, river);
-                                col = lerp_rgb(col, [42, 112, 154], bank_t * 0.35);
-                                if river > 0.46 {
-                                    let rt = smoothstep(0.46, 0.84, river);
-                                    col = lerp_rgb(col, [118, 206, 238], rt * 0.92);
-                                }
-                            }
-                            col
-                        }
+                        water_layer_rgb(elev, temp, moist, cont, near_land, slope, river, shade, has_water)
                     }
 
                     MapLayer::Biomes => {
@@ -939,6 +1063,15 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
     let du = (lon_span / 360.0) / (tw as f32);
     let dv = (lat_span / 180.0) / (th as f32);
     let span_m = (1480.0 / (zoom * 0.45).max(1.0)).max(240.0);
+    let tile_river = if matches!(
+        req.layer,
+        MapLayer::Satellite | MapLayer::Water | MapLayer::Territories | MapLayer::Atlas
+    ) && !grid.river_segments.is_empty()
+    {
+        Some(rasterize_river_tile(grid, req, tw, th))
+    } else {
+        None
+    };
 
     let rows: Vec<Vec<u8>> = (0..th)
         .into_par_iter()
@@ -967,7 +1100,15 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                 let moist = sample_bilinear(&grid.moisture, gw, gh, u, v);
                 let cont = sample_bilinear(&grid.continentality, gw, gh, u, v);
                 let near_land = sample_bilinear(&grid.coastal_shelf, gw, gh, u, v);
-                let river = sample_bilinear(&grid.river_flow, gw, gh, u, v);
+                let river = if let Some(ref tr) = tile_river {
+                    if elev > 0.0 {
+                        tr[y * tw + x]
+                    } else {
+                        0.0
+                    }
+                } else {
+                    sample_bilinear(&grid.river_flow, gw, gh, u, v)
+                };
                 let volc = sample_bilinear(&grid.volcanism, gw, gh, u, v);
                 let stress = sample_bilinear(&grid.tectonic_stress, gw, gh, u, v);
 
@@ -1027,39 +1168,26 @@ pub fn render_region_tile_rgba(grid: &PlanetGrid, req: &TileRequest) -> Vec<u8> 
                         shade_ir_color(temp, volc, f_min, f_max, shade, is_coast)
                     }
                     MapLayer::Water => {
-                        if elev < 0.0 && has_water {
-                            let t = ((elev + 6200.0) / 6200.0).clamp(0.0, 1.0);
-                            const WATER_DEPTH: &[(f32, [u8; 3])] = &[
-                                (0.00, [8, 22, 48]),
-                                (0.45, [18, 64, 118]),
-                                (0.82, [38, 122, 168]),
-                                (1.00, [94, 186, 206]),
-                            ];
-                            sample_gradient(WATER_DEPTH, t)
+                        if has_water && elev >= -12.0 && elev < 14.0 {
+                            let sea_col = water_layer_rgb(
+                                -20.0, temp, moist, cont, near_land, slope, 0.0, shade, has_water,
+                            );
+                            let land_col = water_layer_rgb(
+                                elev.max(0.1),
+                                temp,
+                                moist,
+                                cont,
+                                near_land,
+                                slope,
+                                river,
+                                shade,
+                                has_water,
+                            );
+                            lerp_rgb(sea_col, land_col, smoothstep(-12.0, 14.0, elev))
                         } else {
-                            const MOIST_RAMP: &[(f32, [u8; 3])] = &[
-                                (0.00, [156, 104, 62]),
-                                (0.26, [194, 166, 106]),
-                                (0.50, [98, 158, 118]),
-                                (0.74, [36, 126, 174]),
-                                (1.00, [22, 68, 152]),
-                            ];
-                            let mut col = sample_gradient(MOIST_RAMP, moist);
-                            let s = 0.86 + 0.15 * shade;
-                            col = [
-                                (col[0] as f32 * s).clamp(0.0, 255.0) as u8,
-                                (col[1] as f32 * s).clamp(0.0, 255.0) as u8,
-                                (col[2] as f32 * s).clamp(0.0, 255.0) as u8,
-                            ];
-                            if river > 0.36 && has_water {
-                                let bank_t = smoothstep(0.36, 0.60, river);
-                                col = lerp_rgb(col, [42, 112, 154], bank_t * 0.35);
-                                if river > 0.46 {
-                                    let rt = smoothstep(0.46, 0.84, river);
-                                    col = lerp_rgb(col, [118, 206, 238], rt * 0.92);
-                                }
-                            }
-                            col
+                            water_layer_rgb(
+                                elev, temp, moist, cont, near_land, slope, river, shade, has_water,
+                            )
                         }
                     }
                     MapLayer::Biomes => {
@@ -1278,6 +1406,132 @@ pub fn render_life_frequency_rgba(grid: &PlanetGrid) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h * 4);
     for r in rows {
         out.extend(r);
+    }
+    out
+}
+
+/// Renders warm nocturnal city lights strictly derived from populated territories and cities
+/// (used exclusively on the 3D globe's night side when enabled).
+pub fn render_city_lights_rgba(grid: &PlanetGrid) -> Vec<u8> {
+    let w = grid.width as usize;
+    let h = grid.height as usize;
+    let total = w * h;
+    if grid.stats.territories.is_empty() || grid.stats.estimated_population == 0 {
+        let mut out = vec![0u8; total * 4];
+        for px in out.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        return out;
+    }
+
+    let seed = grid.config.seed;
+    let mut intensity = vec![0.0f32; total];
+
+    let rows: Vec<Vec<f32>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let v = (y as f32 + 0.5) / h as f32;
+            let lat = 90.0 - v * 180.0;
+            let mut row = vec![0.0f32; w];
+            for x in 0..w {
+                let idx = y * w + x;
+                if grid.territory_id[idx] == 0 || grid.elevation_m[idx] <= 0.0 {
+                    continue;
+                }
+                let dens = grid.population_density.get(idx).copied().unwrap_or(0.0);
+                if dens < 0.24 {
+                    continue;
+                }
+                let u = (x as f32 + 0.5) / w as f32;
+                let lon = u * 360.0 - 180.0;
+                let p = lat_lon_to_vec3(lat, lon);
+
+                // Multi-scale urban sparkle & coastal/river corridors
+                let cluster = fbm3(p, seed ^ 0x5c17_1168, 2, 26.0, 2.1, 0.5) * 0.5 + 0.5;
+                let (w_f1, _) = worley3(p, seed ^ 0x39a1_7742, 64.0);
+                let sparkle = (1.0 - (w_f1 * 1.45).clamp(0.0, 1.0)).powf(2.6);
+                let corridor = (grid.coastal_shelf[idx] * 0.45 + grid.river_flow[idx] * 0.55).clamp(0.0, 1.0);
+                let pop_t = smoothstep(0.24, 0.92, dens);
+
+                let base_glow = pop_t * pop_t * (0.14 + cluster * 0.26 + corridor * 0.34);
+                let city_dots = pop_t * sparkle * (0.35 + cluster * 0.65);
+                row[x] = (base_glow + city_dots * 0.85).clamp(0.0, 1.0);
+            }
+            row
+        })
+        .collect();
+
+    for (y, r) in rows.into_iter().enumerate() {
+        let off = y * w;
+        intensity[off..off + w].copy_from_slice(&r);
+    }
+
+    // Reinforce warm urban hubs around generated cities
+    for city in &grid.stats.cities {
+        let (peak, sigma_rad) = match city.tier {
+            1 => (1.0f32, 0.028f32),
+            2 => (0.78, 0.019),
+            _ => (0.52, 0.012),
+        };
+        let inv_2s2 = 1.0 / (2.0 * sigma_rad * sigma_rad);
+        let max_ang = sigma_rad * 2.8;
+        let cos_cut = max_ang.cos();
+        let cvec = lat_lon_to_vec3(city.lat, city.lon);
+
+        let cy = (((90.0 - city.lat) / 180.0) * h as f32) as isize;
+        let cx = ((((city.lon + 180.0) / 360.0) * w as f32) as isize).rem_euclid(w as isize);
+        let dy_px = ((max_ang / std::f32::consts::PI) * h as f32).ceil() as isize + 1;
+        let lat_cos = city.lat.to_radians().cos().abs().max(0.2);
+        let dx_px = (((max_ang / (2.0 * std::f32::consts::PI)) * w as f32) / lat_cos)
+            .ceil() as isize
+            + 1;
+        let dx_clamped = dx_px.min((w / 8) as isize);
+        let y0 = (cy - dy_px).max(0) as usize;
+        let y1 = (cy + dy_px).min(h as isize - 1) as usize;
+
+        for y in y0..=y1 {
+            let lat = 90.0 - ((y as f32 + 0.5) / h as f32) * 180.0;
+            for dx in -dx_clamped..=dx_clamped {
+                let x = (cx + dx).rem_euclid(w as isize) as usize;
+                let idx = y * w + x;
+                if grid.elevation_m[idx] <= 0.0 || grid.territory_id[idx] == 0 {
+                    continue;
+                }
+                let lon = ((x as f32 + 0.5) / w as f32) * 360.0 - 180.0;
+                let p = lat_lon_to_vec3(lat, lon);
+                let dp = (p[0] * cvec[0] + p[1] * cvec[1] + p[2] * cvec[2]).clamp(-1.0, 1.0);
+                if dp < cos_cut {
+                    continue;
+                }
+                let ang = dp.acos();
+                let glow = peak * (-(ang * ang) * inv_2s2).exp();
+                if glow > intensity[idx] {
+                    intensity[idx] = glow.min(1.0);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(total * 4);
+    for &i_val in &intensity {
+        if i_val <= 0.015 {
+            out.extend_from_slice(&[0, 0, 0, 255]);
+            continue;
+        }
+        let col = if i_val < 0.52 {
+            let t = i_val / 0.52;
+            lerp_rgb([92, 46, 16], [255, 168, 74], t)
+        } else if i_val < 0.84 {
+            let t = (i_val - 0.52) / 0.32;
+            lerp_rgb([255, 168, 74], [255, 212, 132], t)
+        } else {
+            let t = (i_val - 0.84) / 0.16;
+            lerp_rgb([255, 212, 132], [255, 238, 196], t)
+        };
+        out.push(col[0]);
+        out.push(col[1]);
+        out.push(col[2]);
+        out.push(255);
     }
     out
 }

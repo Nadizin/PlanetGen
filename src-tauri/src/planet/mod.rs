@@ -359,6 +359,7 @@ pub fn generate_planet(config: GenerationConfig) -> PlanetGrid {
         tectonic_stress: tect.tectonic_stress,
         volcanism: tect.volcanism,
         river_flow: clim.river_flow,
+        river_segments: clim.river_segments,
         erosion: tect.erosion,
         territory_id: terr.territory_id,
         is_border: terr.is_border,
@@ -1000,6 +1001,21 @@ mod tests {
         assert!(grid.river_flow.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
         let max_river = grid.river_flow.iter().copied().fold(0.0f32, f32::max);
         assert!(max_river > 0.5, "expected active river flow > 0.5, got {}", max_river);
+        assert!(
+            !grid.river_segments.is_empty(),
+            "expected extracted vector river segments"
+        );
+        for seg in &grid.river_segments {
+            assert!(
+                seg.u0.is_finite()
+                    && seg.v0.is_finite()
+                    && seg.u1.is_finite()
+                    && seg.v1.is_finite()
+                    && seg.half_width_u.is_finite()
+                    && seg.half_width_u > 0.0
+                    && seg.intensity.is_finite()
+            );
+        }
 
         let w = grid.width as usize;
         let h = grid.height as usize;
@@ -1146,5 +1162,105 @@ mod tests {
         );
         let pt = inspect_point(&grid, 0.0, 0.0);
         assert!(pt.population_density_km2.is_finite() && !pt.life_activity_label.is_empty());
+    }
+
+    #[test]
+    fn water_layer_ice_consistent_between_global_and_tile() {
+        let grid = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::ColdHabitable),
+            ..Default::default()
+        });
+        let w = grid.width as usize;
+        let h = grid.height as usize;
+        let global_water = renderer::render_layer_rgba(&grid, MapLayer::Water);
+
+        // Check polar band lat 70..86 has bright icy pixels in global layer
+        let count_ice = |buf: &[u8], len_px: usize| -> usize {
+            let mut c = 0usize;
+            for i in 0..len_px {
+                let r = buf[i * 4];
+                let g = buf[i * 4 + 1];
+                let b = buf[i * 4 + 2];
+                if r >= 180 && g >= 200 && b >= 215 {
+                    c += 1;
+                }
+            }
+            c
+        };
+        let mut polar_global_ice = 0usize;
+        for y in 0..h {
+            let lat = 90.0 - ((y as f32 + 0.5) / h as f32) * 180.0;
+            if (70.0..=86.0).contains(&lat) {
+                for x in 0..w {
+                    let i = (y * w + x) * 4;
+                    if global_water[i] >= 180
+                        && global_water[i + 1] >= 200
+                        && global_water[i + 2] >= 215
+                    {
+                        polar_global_ice += 1;
+                    }
+                }
+            }
+        }
+        assert!(polar_global_ice > 50, "expected ice in global polar water layer");
+
+        let tile = renderer::render_region_tile_rgba(
+            &grid,
+            &TileRequest {
+                layer: MapLayer::Water,
+                lat_min: 70.0,
+                lat_max: 86.0,
+                lon_min: -180.0,
+                lon_max: 180.0,
+                tile_width: 256,
+                tile_height: 128,
+                zoom: 3.0,
+                life_mode: false,
+            },
+        );
+        let tile_ice = count_ice(&tile, 256 * 128);
+        assert!(
+            tile_ice > 500,
+            "expected polar ice to remain visible in zoomed Water tile, got {}",
+            tile_ice
+        );
+    }
+
+    #[test]
+    fn city_lights_match_populated_territories() {
+        let hab = generate_planet(GenerationConfig {
+            seed: 42_026,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Terraformed),
+            ..Default::default()
+        });
+        let lights_hab = renderer::render_city_lights_rgba(&hab);
+        assert_eq!(lights_hab.len(), 256 * 128 * 4);
+        let lit_pixels = lights_hab
+            .chunks_exact(4)
+            .filter(|px| px[0] > 40 || px[1] > 30)
+            .count();
+        assert!(
+            lit_pixels > 20,
+            "expected city light pixels on habitable planet, got {}",
+            lit_pixels
+        );
+
+        let barren = generate_planet(GenerationConfig {
+            seed: 1001,
+            width: 256,
+            preset: PlanetPreset::Fixed(PlanetClass::Barren),
+            ..Default::default()
+        });
+        let lights_barren = renderer::render_city_lights_rgba(&barren);
+        assert_eq!(lights_barren.len(), 256 * 128 * 4);
+        assert!(
+            lights_barren
+                .chunks_exact(4)
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 255),
+            "expected zero city lights on uninhabited Barren planet"
+        );
     }
 }
